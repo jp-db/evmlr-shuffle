@@ -398,41 +398,97 @@ typedef struct {
     int verify, ok;
 } job_t;
 
-static void *job_run(void *arg) {
-    job_t *jb = arg;
-    static const uint8_t ppseed[32] = "evmlr user proof, LaZer v1";
+/* LaZer's states for the last statement matrix A, kept between proofs. A
+ * depends on the election only (the servers' keys, H, H'' and ncand), and
+ * setting it up (the commitment matrices from ppseed, A to LaZer's ring) is a
+ * sixth of a proof and a quarter of a verification; each ballot only changes
+ * t. The cache is keyed on A itself, so another election rebuilds it. */
+typedef struct {
+    int64_t *A;   /* the A the states were set up for, or NULL */
+    size_t n;     /* its length */
+    const lin_params_struct *params;
+    int has_P, has_V;
+    lin_prover_state_t P;
+    lin_verifier_state_t V;
+} cache_t;
+
+static cache_t cache = { NULL, 0, NULL, 0, 0 };
+static const uint8_t ppseed[32] = "evmlr user proof, LaZer v1";
+
+/* Whether the cache holds A; if not, it is emptied and set to A. */
+static int cache_match(const job_t *jb) {
+    const size_t n = (size_t) jb->rows * jb->cols * DEGREE_N;
+
+    if (cache.A != NULL && cache.params == jb->params && cache.n == n
+        && memcmp(cache.A, jb->A, n * sizeof(int64_t)) == 0) {
+        return 1;
+    }
+    if (cache.has_P) lin_prover_clear(cache.P);
+    if (cache.has_V) lin_verifier_clear(cache.V);
+    cache.has_P = cache.has_V = 0;
+    free(cache.A);
+    cache.A = malloc(n * sizeof(int64_t));
+    memcpy(cache.A, jb->A, n * sizeof(int64_t));
+    cache.n = n;
+    cache.params = jb->params;
+    return 0;
+}
+
+static void set_A(const job_t *jb, int verify) {
     INT_T(q, 1);
     polymat_t A;
-    polyvec_t t, w;
 
     int_set_i64(q, (int64_t) UP_MOD);
     POLYRING_T(Rq, q, DEGREE_N);
     polymat_alloc(A, Rq, jb->rows, jb->cols);
-    polyvec_alloc(t, Rq, jb->rows);
     polymat_set_i64(A, jb->A);
+    if (verify) {
+        lin_verifier_init(cache.V, ppseed, jb->params);
+        lin_verifier_set_statement_A(cache.V, A);
+        cache.has_V = 1;
+    } else {
+        lin_prover_init(cache.P, ppseed, jb->params);
+        lin_prover_set_statement_A(cache.P, A);
+        cache.has_P = 1;
+    }
+    polymat_free(A);
+}
+
+#ifdef MAIN
+static void cache_reset(void) {
+    if (cache.has_P) lin_prover_clear(cache.P);
+    if (cache.has_V) lin_verifier_clear(cache.V);
+    cache.has_P = cache.has_V = 0;
+    free(cache.A);
+    cache.A = NULL;
+}
+#endif
+
+static void *job_run(void *arg) {
+    job_t *jb = arg;
+    INT_T(q, 1);
+    polyvec_t t, w;
+
+    cache_match(jb);
+    if (jb->verify ? !cache.has_V : !cache.has_P) set_A(jb, jb->verify);
+    int_set_i64(q, (int64_t) UP_MOD);
+    POLYRING_T(Rq, q, DEGREE_N);
+    polyvec_alloc(t, Rq, jb->rows);
     polyvec_set_coeffvec_i64(t, jb->t);
     if (!jb->verify) {
-        lin_prover_state_t P;
-
         polyvec_alloc(w, Rq, jb->cols);
         polyvec_set_coeffvec_i64(w, jb->w);
-        lin_prover_init(P, ppseed, jb->params);
-        lin_prover_set_statement(P, A, t);
-        lin_prover_set_witness(P, w);
-        lin_prover_prove_ctx(P, jb->proof, &jb->len, NULL, jb->ctx, jb->ctxlen);
-        lin_prover_clear(P);
+        lin_prover_set_statement_t(cache.P, t);
+        lin_prover_set_witness(cache.P, w);
+        lin_prover_prove_ctx(cache.P, jb->proof, &jb->len, NULL, jb->ctx, jb->ctxlen);
         polyvec_free(w);
         jb->ok = 1;
     } else {
-        lin_verifier_state_t V;
         size_t len = jb->len;
 
-        lin_verifier_init(V, ppseed, jb->params);
-        lin_verifier_set_statement(V, A, t);
-        jb->ok = lin_verifier_verify_ctx(V, jb->proof, &len, jb->ctx, jb->ctxlen) && len == jb->len;
-        lin_verifier_clear(V);
+        lin_verifier_set_statement_t(cache.V, t);
+        jb->ok = lin_verifier_verify_ctx(cache.V, jb->proof, &len, jb->ctx, jb->ctxlen) && len == jb->len;
     }
-    polymat_free(A);
     polyvec_free(t);
     return NULL;
 }
@@ -614,6 +670,40 @@ void test(flint_rand_t state) {
         TEST_ASSERT(evmlr_user_proof_verify(pi, &ballot, k, TEST_NCAND, (const evmlr_mlpke_pk_t *) pks,
                                             hpke->otse_ctx, ctx, sizeof(ctx)) == 1, end);
     } TEST_END;
+
+#ifdef EVMLR_LAZER
+    /* The LaZer states kept between ballots: proofs from kept states verify
+     * with fresh ones and the other way round, for this ballot and another,
+     * and a kept verifier still refuses the wrong ballot. */
+    TEST_ONCE("proofs from kept and fresh LaZer states verify across") {
+        evmlr_ballot_layer_struct l2[USER_K];
+        evmlr_ballot_struct b2;
+        evmlr_user_proof_t p[2];
+        int ok = 1;
+
+        evmlr_ballot_layers_init(l2, k, L_max);
+        evmlr_ballot_init(&b2, k);
+        evmlr_ballot_encrypt(&b2, l2, vote, k, (const evmlr_mlpke_pk_t *) pks, hpke);
+        for (int i = 0; i < 2; i++) evmlr_user_proof_init(p[i]);
+        ok &= evmlr_user_proof_prove(p[0], &ballot, layers, vote, k, TEST_NCAND, (const evmlr_mlpke_pk_t *) pks,
+                                     hpke->otse_ctx, ctx, sizeof(ctx));
+        ok &= evmlr_user_proof_prove(p[1], &b2, l2, vote, k, TEST_NCAND, (const evmlr_mlpke_pk_t *) pks,
+                                     hpke->otse_ctx, ctx, sizeof(ctx));   /* kept prover */
+        cache_reset();
+        ok &= evmlr_user_proof_verify(p[1], &b2, k, TEST_NCAND, (const evmlr_mlpke_pk_t *) pks,
+                                      hpke->otse_ctx, ctx, sizeof(ctx));  /* fresh verifier */
+        ok &= !evmlr_user_proof_verify(p[1], &ballot, k, TEST_NCAND, (const evmlr_mlpke_pk_t *) pks,
+                                       hpke->otse_ctx, ctx, sizeof(ctx)); /* kept, refuses */
+        ok &= evmlr_user_proof_verify(p[0], &ballot, k, TEST_NCAND, (const evmlr_mlpke_pk_t *) pks,
+                                      hpke->otse_ctx, ctx, sizeof(ctx));  /* kept, after a refusal */
+        ok &= evmlr_user_proof_verify(p[1], &b2, k, TEST_NCAND, (const evmlr_mlpke_pk_t *) pks,
+                                      hpke->otse_ctx, ctx, sizeof(ctx));
+        for (int i = 0; i < 2; i++) evmlr_user_proof_clear(p[i]);
+        evmlr_ballot_clear(&b2);
+        evmlr_ballot_layers_clear(l2, k);
+        TEST_ASSERT(ok, end);
+    } TEST_END;
+#endif
 
     /* Changing any public part of the ballot changes the statement. */
     TEST_ONCE("the proof does not verify for another ballot") {
