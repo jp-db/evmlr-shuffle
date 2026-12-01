@@ -1,0 +1,122 @@
+LaZer: build for WebAssembly (Emscripten)
+
+Applies to third_party/lazer (dfaranha/lazer, branch skip-zeros, cf2a0e5),
+after 0001-generic-constant-time-aes.patch. wasm/build-deps.sh applies both
+to its own copy of the submodule; the submodule and the native build are
+left as they are.
+
+What
+====
+
+- config.h: TARGET is TARGET_AMD64 on x86-64, as before, and TARGET_GENERIC
+  elsewhere, so a wasm build takes the portable AES (0001) without editing
+  the configuration.
+- src/lazer-in2.h: Emscripten is a platform of its own (_OS_WASM): musl's
+  endian.h, getentropy from unistd.h (src/bytes.c), and __BEGIN_DECLS /
+  __END_DECLS defined here, since there is no sys/cdefs.h. The x86
+  intrinsics headers are skipped, and add and subtract with carry use
+  clang's __builtin_addcll and __builtin_subcll, the code LaZer already has
+  for iOS.
+Not patched: LaZer's limb_t
+===========================
+
+LaZer hands its limbs (limb_t, uint64_t) to GMP's mpn functions as they are,
+so they must be GMP's limb in all but name. The build must therefore be
+wasm64 (-m64), where GMP's limb, the size of a long, is 64 bits; on wasm32
+it is 32. Even then the names differ: GMP's limb is unsigned long, while
+Emscripten's uint64_t is unsigned long long (on x86-64 Linux both are
+unsigned long). wasm/build-deps.sh therefore compiles LaZer with
+-Wno-incompatible-pointer-types, and with -fno-strict-aliasing, as
+Makefile.wasm does evmlr_user_proof.c, which includes lazer.h.
+
+Making limb_t GMP's mp_limb_t instead does not work: the add and subtract
+with carry above write limbs through unsigned long long pointers, and with
+limb_t unsigned long clang's -O3 then miscompiles LaZer's arithmetic. The
+prover never finishes a proof.
+
+Upstream
+========
+
+lazer-crypto/lazer #33 (closed unmerged, 2026-10-30) made the same
+TARGET default and also replaced the iOS branch, with __int128, for arm64.
+No pull request covers Emscripten.
+
+--- a/config.h
++++ b/config.h
+@@ -2,7 +2,11 @@
+  * TARGET: GENERIC, AMD64
+  * Architecture target.
+  */
++#if defined(__x86_64__)
+ #define TARGET TARGET_AMD64
++#else
++#define TARGET TARGET_GENERIC
++#endif
+ 
+ /*
+  * RNG: SHAKE128, AES256CTR
+--- a/src/lazer-in2.h
++++ b/src/lazer-in2.h
+@@ -74,7 +74,24 @@
+  * 1 Headers and defines
+  */
+ 
+-#if __linux__
++#if __EMSCRIPTEN__
++
++/* WebAssembly (Emscripten): musl's endian.h and getentropy, no sys/cdefs.h.
++ * TARGET_GENERIC (config.h); add and subtract with carry as on iOS. */
++#define _OS_WASM
++#include <endian.h>
++#include <unistd.h>
++#ifndef __BEGIN_DECLS
++#ifdef __cplusplus
++#define __BEGIN_DECLS extern "C" {
++#define __END_DECLS }
++#else
++#define __BEGIN_DECLS
++#define __END_DECLS
++#endif
++#endif
++
++#elif __linux__
+ 
+ #define _OS_LINUX
+ #include <endian.h>
+@@ -134,7 +151,9 @@
+ #error "Unsupported platform"
+ #endif
+ 
++#ifndef _OS_WASM
+ #include <sys/cdefs.h> /* for __BEGIN_DECLS, __END_DECLS */
++#endif
+ 
+ #include <stddef.h> /* for FILE */
+ #include <stdint.h> /* for exact-width int types */
+@@ -2018,7 +2037,7 @@
+   return poly->coeffs;
+ }
+ 
+-#ifndef _OS_IOS
++#if !defined(_OS_IOS) && !defined(_OS_WASM)
+ #include <immintrin.h>
+ #include <x86intrin.h>
+ #endif
+@@ -2059,7 +2078,7 @@
+ _addcarry_u64_ (unsigned char c, unsigned long long x, unsigned long long y,
+                 unsigned long long *p)
+ {
+-#ifdef _OS_IOS
++#if defined(_OS_IOS) || defined(_OS_WASM)
+   unsigned long long cout;
+ 
+   *p = __builtin_addcll (x, y, c, &cout);
+@@ -2073,7 +2092,7 @@
+ _subborrow_u64_ (unsigned char c, unsigned long long x, unsigned long long y,
+                  unsigned long long *p)
+ {
+-#ifdef _OS_IOS
++#if defined(_OS_IOS) || defined(_OS_WASM)
+   unsigned long long cout;
+ 
+   *p = __builtin_subcll (x, y, c, &cout);

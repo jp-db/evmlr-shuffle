@@ -1,7 +1,9 @@
 LaZer: constant-time, bitsliced AES-256-CTR for TARGET_GENERIC
 
-Applies to third_party/lazer (dfaranha/lazer, branch skip-zeros, cf2a0e5),
-from that directory:
+Applies to third_party/lazer (dfaranha/lazer, branch skip-zeros, cf2a0e5).
+wasm/build-deps.sh applies it, then 0002, to its own copy of the submodule;
+the submodule and the native build are left as they are. By hand, from
+third_party/lazer:
 
     git apply ../../patches/lazer/0001-generic-constant-time-aes.patch
 

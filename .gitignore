@@ -57,9 +57,12 @@ dkms.conf
 # debug information files
 *.dwo
 
-# WebAssembly build (Makefile.wasm, wasm/build-deps.sh)
+# WebAssembly build (Makefile.wasm, wasm/build-deps.sh): wasm32 on integration,
+# wasm64 here, kept apart so switching branches does not mix them.
 wasm/build/
 wasm/deps/
+wasm/build64/
+wasm/deps64/
 # Anything emcc emits if run by hand outside wasm/build.
 *.wasm
 !Makefile.wasm

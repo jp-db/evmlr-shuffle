@@ -130,6 +130,21 @@ Even the portable build needs an x86-64 processor with AES-NI and AVX2:
 `fastrandombytes.c` uses the former and the NTT in `evmlr_zk.c` the latter, and
 both get the flags for them whatever `ARCH` is.
 
+### WebAssembly
+
+The voter's side (the encryption layers, the ballot and the voter's LaZer
+proof) also builds to WebAssembly with Emscripten, as wasm64, through a
+separate makefile that leaves the native build untouched:
+
+```sh
+git submodule update --init third_party/lazer
+wasm/build-deps.sh          # once: GMP, MPFR, FLINT, HEXL and LaZer for wasm64
+make -f Makefile.wasm test  # build, then run the test suites under Node
+```
+
+See [wasm/README.md](wasm/README.md) for what the build changes, the patches
+it applies to LaZer (`patches/lazer/`), and timings.
+
 To tweak the parameters of the schemes, mainly the number of messages, you can
 modify `evmlr_params.h` in the root directory. Header dependencies are tracked,
 so editing it rebuilds everything that depends on it.

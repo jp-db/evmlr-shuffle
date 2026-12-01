@@ -384,9 +384,9 @@ int evmlr_user_proof_available(slong k) {
     return params_for(k) != NULL;
 }
 
-/* One run of LaZer's prover or verifier, on its own thread: its prover
- * recurses over the binary coefficients and overflows a default 8 MB stack
- * from three servers on. */
+/* One run of LaZer's prover or verifier, natively on its own thread: its
+ * prover recurses over the binary coefficients and overflows a default 8 MB
+ * stack from three servers on. */
 typedef struct {
     const lin_params_struct *params;
     int64_t *A, *t, *w; /* centred residues mod 64 q */
@@ -502,6 +502,15 @@ static void run(job_t *jb) {
         lazer_init();
         ready = 1;
     }
+#ifdef __EMSCRIPTEN__
+    /* The WebAssembly build has no threads (no SharedArrayBuffer needed), so
+     * LaZer runs on the main stack, which Makefile.wasm makes large enough
+     * (STACK_SIZE). */
+    (void) at;
+    (void) th;
+    job_run(jb);
+    return;
+#endif
     pthread_attr_init(&at);
     pthread_attr_setstacksize(&at, (size_t) 1 << 30);
     if (pthread_create(&th, &at, job_run, jb) != 0) {
