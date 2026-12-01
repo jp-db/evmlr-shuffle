@@ -9,35 +9,31 @@
  *      in k layers, and proves the ballot a correct k-layer encryption
  *      (LaZer).
  *   3. The board verifies every ballot's proof.
- *   4. Each server in turn removes its layer from every ciphertext, shuffles,
- *      and publishes the outputs with a proof of shuffle and of correct
- *      decryption (ZK*); anyone verifies that proof against the server's
- *      public statement before the next server takes the outputs.
- *   5. The last server's outputs are the votes, which anyone tallies.
+ *   4. Each server in turn takes the previous server's published outputs
+ *      (the ballots, for the first), removes its layer, shuffles, and
+ *      publishes a mix record: its outputs with a proof of shuffle and of
+ *      correct decryption (ZK*). Anyone verifies the record against its
+ *      inputs before the next server starts.
+ *   5. The last server's outputs are the votes, which anyone tallies, and
+ *      anyone can verify the whole count again from the ballots and the k
+ *      records.
  *
  * Then the pipeline is attacked: a ballot changed after its proof must be
- * refused by the board, and a server's proof must not verify for an output it
- * changed, nor for a ballot it replaced by a copy of another; and a ballot
- * copied by another voter must be refused, since each voter's proof is bound
- * to the election and the voter.
+ * refused by the board, and a server's record must not verify for an output
+ * it changed, nor for a ballot it replaced by a copy of another, nor with a
+ * byte appended; and a ballot copied by another voter must be refused, since
+ * each voter's proof is bound to the election and the voter.
  *
- * The server step is evmlr_voting.c's own (voting_server_mix), so this file
- * includes it, without its MAIN section. Unlike evmlr_voting.bin, there is no
- * revoting here: every voter casts one ballot.
+ * Unlike evmlr_voting.bin, there is no revoting here: every voter casts one
+ * ballot.
  */
 
-#ifdef MAIN
-#undef MAIN
-#define ELECTION_MAIN
-#endif
-#include "evmlr_voting.c"
-#ifdef ELECTION_MAIN
-#define MAIN
-#endif
-
+#include "evmlr_voting.h"
+#include "evmlr_utils.h"
 #include "evmlr_main.h"
 #include "fastrandombytes.h"
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 
 /* Wall-clock seconds, for the phase timings the election reports. */
@@ -68,7 +64,7 @@ static double now_s(void) {
 #ifndef NCAND
 #define NCAND 8
 #endif
-/* With LaZer, each voter's proof needs about 1.5 GB at 3 servers. Its
+/* With LaZer, each voter's proof needs about 2.5 GB at 3 servers. Its
  * parameters exist for 2 to 4 servers (evmlr_user_proof.c). */
 #ifndef ELECTION_SERVERS
 #define ELECTION_SERVERS 3
@@ -85,8 +81,9 @@ static double now_s(void) {
  * gives the same keys and election identifier the proofs are bound to, and the
  * ballots are read from it instead of cast. Everything after casting runs as
  * without the cache, the board's check of every proof included. A file made
- * for another size is refused. The votes are the tests' oracle only. */
-#define CACHE_MAGIC "evmlr-ballots-1"
+ * for another size, or by an older version, is refused. The votes are the
+ * tests' oracle only. */
+#define CACHE_MAGIC "evmlr-ballots-2"
 
 typedef struct {
     slong n, ncand, k;
@@ -99,7 +96,7 @@ static void cache_prg(void *ctx, void *buf, size_t len) {
 }
 
 /* Setup with every random draw from the seed: evmlr_utils_random, for the
- * public matrices, the keys and the election identifier, and a flint state. */
+ * keys and the election identifier, and a flint state. */
 static void cache_setup(evmlr_voting_pp_t pp, evmlr_voting_sk_t sk, slong k,
         const uint8_t seed[32]) {
     prg_t prg;
@@ -153,112 +150,47 @@ static void cache_write_voter(FILE *f, slong vote, const uint8_t *b, uint64_t bl
     fwrite(sub->proof->data, 1, pl, f);
 }
 
-/* The vote X^j, as the 1 x 1 matrix casting takes. */
-static void make_vote(nmod_poly_mat_t v, slong j) {
-    nmod_poly_mat_init(v, 1, 1, MOD_Q);
-    nmod_poly_set_coeff_ui(nmod_poly_mat_entry(v, 0, 0), j, 1);
-}
-
-/* The candidate a decrypted vote is for, or -1 if it is not X^j, j < NCAND. */
-static slong candidate(const nmod_poly_mat_t m) {
-    const nmod_poly_struct *p;
-    slong j = -1;
-
-    if (m->r != 1 || m->c != 1) {
-        return -1;
-    }
-    p = nmod_poly_mat_entry(m, 0, 0);
-    for (slong i = 0; i < nmod_poly_length(p); i++) {
-        ulong c = nmod_poly_get_coeff_ui(p, i);
-        if (c == 1 && i < NCAND && j < 0) {
-            j = i;
-        } else if (c != 0) {
-            return -1;
-        }
-    }
-    return j;
-}
-
 static int cmp_slong(const void *a, const void *b) {
     slong x = *(const slong *) a, y = *(const slong *) b;
     return (x > y) - (x < y);
 }
 
-/* The current ciphertexts, from the board's ballots. */
-static void ballots_to_layers(evmlr_voting_layer_struct *cts,
-                              evmlr_voting_submission_t *subs, slong n,
-                              const evmlr_voting_pp_t pp) {
-    for (slong i = 0; i < n; i++) {
-        evmlr_voting_layer_init(&cts[i], pp->L_max);
-        for (int r = 0; r < K_LWR; r++) {
-            nmod_poly_mat_set(cts[i].enc_cipher[r]->uT, subs[i]->ballot->layer->enc_cipher[r]->uT);
-            nmod_poly_set(cts[i].enc_cipher[r]->v, subs[i]->ballot->layer->enc_cipher[r]->v);
-        }
-        nmod_poly_mat_set(cts[i].otse_cipher->c, subs[i]->ballot->layer->otse_cipher->c);
-    }
-}
-
-/* What a verifier of server j sets in its statement before reading the
- * server's bytes: the server's key, and, from the list the server took as
- * input, the OTSE ciphertexts padded to L_max and the seed ciphertexts. */
-static void verifier_statement(evmlr_shuffle_pp_struct *st, const evmlr_voting_layer_struct *cts,
-                               slong n, slong j, const evmlr_voting_pp_t pp) {
-    evmlr_mlpke_cipher_struct *cp = flint_malloc(n * sizeof(evmlr_mlpke_cipher_struct));
-
-    st->pk = pp->pks[j];
-    st->c_star = malloc(n * sizeof(evmlr_otse_ciphertext_t));
-    for (slong i = 0; i < n; i++) {
-        cp[i] = *cts[i].enc_cipher[0];
-        nmod_poly_mat_init(st->c_star[i]->c, pp->L_max, 1, MOD_Q);
-        nmod_poly_mat_zero(st->c_star[i]->c);
-        for (slong r = 0; r < cts[i].otse_cipher->c->r; r++) {
-            nmod_poly_set(nmod_poly_mat_entry(st->c_star[i]->c, r, 0),
-                          nmod_poly_mat_entry(cts[i].otse_cipher->c, r, 0));
-        }
-    }
-    st->c_prime = cp;
-}
-
-/* Whether server j's publication buf verifies against the list cts. */
-static int verify_publication(const uint8_t *buf, size_t len, const evmlr_voting_layer_struct *cts,
-                              slong n, slong j, const evmlr_voting_pp_t pp) {
-    evmlr_shuffle_pp_t st;
-    int ok;
-
-    verifier_statement(st, cts, n, j, pp);
-    ok = evmlr_shuffle_verify_bytes(st, buf, len, pp->shuf_ctx);
-    voting_statement_clear(st, n);
-    return ok;
-}
-
 /* Bytes of one ring element mod q as published. */
 #define POLY_BYTES (DEGREE_N * LOG_Q_CEIL / 8)
+
+/* Whether record mx verifies against inputs once its bytes are replaced by
+ * buf (len bytes). */
+static int verifies_as(const uint8_t *buf, size_t len, const evmlr_voting_mix_t mx,
+                       const evmlr_voting_batch_t inputs, const evmlr_voting_pp_t pp) {
+    evmlr_voting_mix_t alt;
+
+    *alt = *mx;
+    alt->pub = (uint8_t *) buf;
+    alt->len = len;
+    return evmlr_voting_verify_mix(NULL, alt, inputs, pp);
+}
 
 static void test_election(flint_rand_t state) {
     const slong n = ELECTION_VOTERS, k = ELECTION_SERVERS;
     evmlr_voting_pp_t pp;
     evmlr_voting_sk_t sk;
     evmlr_voting_submission_t *subs = malloc(n * sizeof(evmlr_voting_submission_t));
-    evmlr_voting_layer_struct *cts = malloc(n * sizeof(evmlr_voting_layer_struct));
-    nmod_poly_mat_t *out = malloc(n * sizeof(nmod_poly_mat_t));
+    evmlr_voting_mix_struct *mixes = calloc(k, sizeof(evmlr_voting_mix_struct));
+    evmlr_voting_batch_t first = {{ 0 }}, cur = {{ 0 }};
     slong *votes = malloc(n * sizeof(slong)), *tally = malloc(n * sizeof(slong));
-    slong count[NCAND] = { 0 };
-    counting_stats_t stats;
-    int with_proofs, board_ok = 1, servers_ok = 1, valid = 1, read_ok = 1;
-    size_t ballot_bytes = 0, proof_bytes = 0, *pub_bytes = calloc(k, sizeof(size_t));
-    int have_cts = 0, have_out = 0;
+    slong count[NCAND] = { 0 }, blank = 0;
+    int with_proofs, board_ok = 1, servers_ok = 1, valid = 1, read_ok = 1, have_first = 0, have_cur = 0;
+    size_t ballot_bytes = 0, proof_bytes = 0;
     /* Wall-clock times of the phases, reported at the end; the attack tests
      * are not counted. */
-    double t0, t_setup, t_cast, t_board = 0;
+    double t0, t_setup, t_cast, t_board = 0, t_recount = 0;
     double *t_mix = calloc(k, sizeof(double)), *t_ver = calloc(k, sizeof(double));
-    uint64_t *c_dec = calloc(k, sizeof(uint64_t)), *c_prove = calloc(k, sizeof(uint64_t));
 
     const char *cache = getenv("EVMLR_BALLOT_CACHE");
     FILE *cache_in = NULL, *cache_out = NULL;
     char cache_tmp[4096];
     cache_header_t hdr;
 
-    memset(&stats, 0, sizeof(stats));
     if (cache != NULL && *cache != '\0') {
         char magic[sizeof(CACHE_MAGIC)];
 
@@ -266,7 +198,7 @@ static void test_election(flint_rand_t state) {
         if (cache_in != NULL) {
             if (!read_all(cache_in, magic, sizeof(magic)) || memcmp(magic, CACHE_MAGIC, sizeof(magic)) != 0
                     || !read_all(cache_in, &hdr, sizeof(hdr))) {
-                fprintf(stderr, "evmlr: %s is not a ballot cache\n", cache);
+                fprintf(stderr, "evmlr: %s is not a ballot cache of this version\n", cache);
                 exit(1);
             }
             if (hdr.n != n || hdr.ncand != NCAND || hdr.k != k) {
@@ -291,6 +223,10 @@ static void test_election(flint_rand_t state) {
     }
     with_proofs = evmlr_user_proof_available(k);
     t_setup = now_s() - t0;
+    if (!with_proofs) {
+        printf("(built without LaZer: no ballot can be cast, the election is skipped)\n");
+        goto end;
+    }
 
     /* Voting. The votes are the test oracle, kept apart from what the board,
      * the servers and the verifier use. */
@@ -306,7 +242,7 @@ static void test_election(flint_rand_t state) {
             continue;
         }
         votes[i] = evmlr_utils_uniform_below(NCAND);
-        make_vote(v, votes[i]);
+        evmlr_voting_vote_init(v, votes[i], pp);
         evmlr_voting_casting(subs[i], i, v, pp, state);
         nmod_poly_mat_clear(v);
     }
@@ -354,135 +290,118 @@ static void test_election(flint_rand_t state) {
     } TEST_END;
 
     TEST_ONCE("election: the board accepts every voter's ballot") {
-        if (!with_proofs) {
-            printf("(built without LaZer: no ballot proofs to check) ");
-        }
         t0 = now_s();
-        for (slong i = 0; i < n && with_proofs; i++) {
-            board_ok &= evmlr_voting_verify_submission(pp, subs[i]);
+        for (slong i = 0; i < n; i++) {
+            board_ok &= evmlr_voting_check_ballot(pp, subs[i]);
         }
         t_board = now_s() - t0;
         TEST_ASSERT(board_ok, end);
     } TEST_END;
 
-    if (with_proofs) {
-        TEST_ONCE("election: the board refuses a ballot changed after its proof") {
-            nmod_poly_struct *c = nmod_poly_mat_entry(subs[0]->ballot->layer->otse_cipher->c, 0, 0);
-            ulong keep = nmod_poly_get_coeff_ui(c, 0);
-            nmod_poly_set_coeff_ui(c, 0, nmod_add(keep, 1, c->mod));
-            int ok = evmlr_voting_verify_submission(pp, subs[0]);
-            nmod_poly_set_coeff_ui(c, 0, keep);
-            TEST_ASSERT(ok == 0, end);
-        } TEST_END;
+    TEST_ONCE("election: the board refuses a ballot changed after its proof") {
+        nmod_poly_struct *c = nmod_poly_mat_entry(subs[0]->ballot->layer->otse_cipher->c, 0, 0);
+        ulong keep = nmod_poly_get_coeff_ui(c, 0);
+        nmod_poly_set_coeff_ui(c, 0, nmod_add(keep, 1, c->mod));
+        int ok = evmlr_voting_check_ballot(pp, subs[0]);
+        nmod_poly_set_coeff_ui(c, 0, keep);
+        TEST_ASSERT(ok == 0, end);
+    } TEST_END;
 
-        TEST_ONCE("election: the board refuses a ballot copied by another voter") {
-            /* The proof is bound to the election and the voter: the same
-             * submission under another voter's ID does not verify. */
-            slong id = subs[0]->voter_id;
-            subs[0]->voter_id = n;
-            int ok = evmlr_voting_verify_submission(pp, subs[0]);
-            subs[0]->voter_id = id;
-            TEST_ASSERT(ok == 0, end);
-        } TEST_END;
-    }
+    TEST_ONCE("election: the board refuses a ballot copied by another voter") {
+        /* The proof is bound to the election and the voter: the same
+         * submission under another voter's ID does not verify. */
+        int64_t id = subs[0]->voter_id;
+        subs[0]->voter_id = n;
+        int ok = evmlr_voting_check_ballot(pp, subs[0]);
+        subs[0]->voter_id = id;
+        TEST_ASSERT(ok == 0, end);
+    } TEST_END;
 
-    /* The shuffle context for this number of ballots, as counting sets it. */
-    evmlr_shuffle_ctx_clear((evmlr_shuffle_ctx_struct *) pp->shuf_ctx);
-    evmlr_shuffle_ctx_init((evmlr_shuffle_ctx_struct *) pp->shuf_ctx, n, pp->L_max, state);
-    sync_hpke_ctx(((evmlr_shuffle_ctx_struct *) pp->shuf_ctx)->hpke_ctx, pp->hpke_ctx);
-    ballots_to_layers(cts, subs, n, pp);
-    have_cts = 1;
+    /* The first batch, from the ballots the board accepted (it checked each
+     * one's proof just above). */
+    evmlr_voting_batch_from_checked(first, (const evmlr_voting_submission_t *) subs, n, pp);
+    have_first = 1;
+    *cur = *first;
 
-    /* Mixing: server j publishes out and its proof; anyone verifies. */
+    /* Mixing: server j takes the published inputs, publishes its record;
+     * anyone verifies the record against those inputs. */
     for (slong j = 0; j < k; j++) {
-        slong L_next = (k - j - 1) * K_LWR * (K_LWE + 1) + 1;
-        evmlr_shuffle_proof_t proof;
-        evmlr_shuffle_pp_t st;
+        evmlr_voting_batch_t out, next;
+        evmlr_mlpke_keypair_struct kp; // server j's own key, from the dealer
 
-        uint64_t dec0 = stats.decrypt, prove0 = stats.shuffle_prove;
-        uint8_t *pub;
-        size_t len;
+        kp.sk[0] = sk->sks[j][0];
+        kp.pk[0] = pp->pks[j][0];
         t0 = now_s();
-        voting_server_mix(proof, st, out, cts, n, j, pp, sk, state, &stats);
-        /* The server publishes its bytes and keeps nothing else: its proof,
-         * its statement and its outputs in memory are dropped. */
-        len = evmlr_shuffle_encode(&pub, proof, pp->shuf_ctx, st);
-        pub_bytes[j] = len;
-        voting_statement_clear(st, n);
-        evmlr_proof_clear(proof, pp->shuf_ctx);
-        for (slong i = 0; i < n; i++) nmod_poly_mat_clear(out[i]);
+        evmlr_voting_mix_step(out, &mixes[j], cur, &kp, pp, state);
         t_mix[j] = now_s() - t0;
-        c_dec[j] = stats.decrypt - dec0;
-        c_prove[j] = stats.shuffle_prove - prove0;
+        /* The server publishes its record and keeps nothing else. */
+        evmlr_voting_batch_clear(out);
 
-        /* Anyone: the statement from the previous list and the bytes. */
+        /* Anyone: the record against the inputs they hold. */
         t0 = now_s();
-        verifier_statement(st, cts, n, j, pp);
-        servers_ok &= evmlr_shuffle_verify_bytes(st, pub, len, pp->shuf_ctx);
+        servers_ok &= evmlr_voting_verify_mix(next, &mixes[j], cur, pp);
         t_ver[j] = now_s() - t0;
 
         if (j == 0) {
-            TEST_ONCE("election: a server's proof fails for an output it changed") {
+            uint8_t *pub = mixes[j].pub;
+            size_t len = mixes[j].len, L_next = evmlr_voting_msg_len(k, 1);
+
+            TEST_ONCE("election: a server's record fails for an output it changed") {
                 pub[K_SIS * POLY_BYTES] ^= 1;
-                int ok = verify_publication(pub, len, cts, n, j, pp);
+                int ok = verifies_as(pub, len, &mixes[j], cur, pp);
                 pub[K_SIS * POLY_BYTES] ^= 1;
                 TEST_ASSERT(ok == 0, end);
             } TEST_END;
 
-            TEST_ONCE("election: a server's proof fails for a ballot it replaced") {
+            TEST_ONCE("election: a server's record fails for a ballot it replaced") {
                 /* Output 0 replaced by a copy of output 1: one ballot dropped,
                  * another counted twice. */
                 size_t at0 = K_SIS * POLY_BYTES, at1 = (K_SIS + pp->L_max) * POLY_BYTES;
                 uint8_t *keep = malloc(L_next * POLY_BYTES);
                 memcpy(keep, pub + at0, L_next * POLY_BYTES);
                 memcpy(pub + at0, pub + at1, L_next * POLY_BYTES);
-                int ok = verify_publication(pub, len, cts, n, j, pp);
+                int ok = verifies_as(pub, len, &mixes[j], cur, pp);
                 memcpy(pub + at0, keep, L_next * POLY_BYTES);
                 free(keep);
                 TEST_ASSERT(ok == 0, end);
             } TEST_END;
 
-            TEST_ONCE("election: a server's publication with a byte appended is refused") {
+            TEST_ONCE("election: a server's record with a byte appended is refused") {
                 uint8_t *longer = malloc(len + 1);
                 memcpy(longer, pub, len);
                 longer[len] = 0;
-                int ok = verify_publication(longer, len + 1, cts, n, j, pp);
+                int ok = verifies_as(longer, len + 1, &mixes[j], cur, pp);
                 free(longer);
                 TEST_ASSERT(ok == 0, end);
             } TEST_END;
         }
-        free(pub);
 
-        /* The next list, and in the end the votes: the outputs as read. */
-        for (slong i = 0; i < n; i++) {
-            nmod_poly_mat_init(out[i], L_next, 1, MOD_Q);
-            for (slong r = 0; r < L_next; r++) {
-                nmod_poly_set(nmod_poly_mat_entry(out[i], r, 0), nmod_poly_mat_entry(st->c_hat[i], r, 0));
-            }
+        /* The next server's inputs: what the record says was output. */
+        if (j > 0) evmlr_voting_batch_clear(cur);
+        if (servers_ok) {
+            *cur = *next;
+        } else {
+            have_cur = 0;
+            break;
         }
-        have_out = 1;
-        voting_statement_clear(st, n);
-        if (j < k - 1) {
-            for (slong i = 0; i < n; i++) {
-                evmlr_voting_layer_clear(&cts[i]);
-                deserialize_layer(&cts[i], out[i], L_next - K_LWR * (K_LWE + 1));
-                nmod_poly_mat_clear(out[i]);
-            }
-            have_out = 0;
-        }
+        have_cur = 1;
     }
 
-    TEST_ONCE("election: every server's proof verifies") {
+    TEST_ONCE("election: every server's record verifies") {
         TEST_ASSERT(servers_ok, end);
     } TEST_END;
 
     /* The tally, of the last server's outputs. */
     for (slong i = 0; i < n; i++) {
-        tally[i] = candidate(out[i]);
-        valid &= tally[i] >= 0;
-        if (tally[i] >= 0) {
-            count[tally[i]]++;
-        }
+        nmod_poly_mat_t v;
+
+        nmod_poly_mat_init(v, 1, 1, MOD_Q);
+        nmod_poly_mat_set(v, cur->msgs[i]);
+        tally[i] = evmlr_voting_vote_candidate(v, pp);
+        nmod_poly_mat_clear(v);
+        valid &= tally[i] >= EVMLR_VOTING_BLANK;
+        if (tally[i] >= 0) count[tally[i]]++;
+        if (tally[i] == EVMLR_VOTING_BLANK) blank++;
     }
 
     TEST_ONCE("election: every output is a valid vote") {
@@ -495,41 +414,45 @@ static void test_election(flint_rand_t state) {
         TEST_ASSERT(memcmp(tally, votes, n * sizeof(slong)) == 0, end);
     } TEST_END;
 
+    TEST_ONCE("election: the whole count verifies again from the first batch and the records") {
+        t0 = now_s();
+        slong nv = evmlr_voting_verify_mixes_from(NULL, mixes, k, first, pp);
+        t_recount = now_s() - t0;
+        TEST_ASSERT(nv == n, end);
+    } TEST_END;
+
     printf("\n    %ld voters, %d candidates, %ld servers; tally:", n, NCAND, k);
     for (int j = 0; j < NCAND; j++) {
         printf(" %ld", count[j]);
     }
-    printf("\n");
+    printf(" (blank %ld)\n", blank);
     printf("    timing, wall clock: setup %.2f s; casting %.2f s, %.2f ms per "
            "ballot; board check %.2f s, %.2f ms per ballot\n", t_setup,
            t_cast, 1e3 * t_cast / n, t_board, 1e3 * t_board / n);
     printf("    sizes: ballot %.1f KiB and its proof %.1f KiB on average; per server, "
-           "outputs and proof, KiB per ballot:", ballot_bytes / 1024.0 / n,
-           proof_bytes / 1024.0 / n);
-    for (slong j = 0; j < k; j++) printf(" %.1f", pub_bytes[j] / 1024.0 / n);
+           "record KiB per ballot:", ballot_bytes / 1024.0 / n, proof_bytes / 1024.0 / n);
+    for (slong j = 0; j < k; j++) printf(" %.1f", mixes[j].len / 1024.0 / n);
     printf("\n");
     for (slong j = 0; j < k; j++) {
-        printf("    timing, server %ld: mix %.2f s (decryption %.2f Gcycles, "
-               "proof %.2f Gcycles), verify %.2f s\n", j + 1, t_mix[j],
-               c_dec[j] / 1e9, c_prove[j] / 1e9, t_ver[j]);
+        printf("    timing, server %ld: mix %.2f s, verify %.2f s\n", j + 1, t_mix[j], t_ver[j]);
     }
+    printf("    timing: the %ld records verified again in %.2f s\n", k, t_recount);
 
 end:
-    for (slong i = 0; i < n; i++) {
-        if (have_out) nmod_poly_mat_clear(out[i]);
-        if (have_cts) evmlr_voting_layer_clear(&cts[i]);
+    if (have_cur) evmlr_voting_batch_clear(cur);
+    if (have_first) evmlr_voting_batch_clear(first);
+    for (slong j = 0; j < k; j++) {
+        evmlr_voting_mix_clear(&mixes[j]);
+    }
+    for (slong i = 0; with_proofs && i < n; i++) {
         evmlr_voting_submission_clear(subs[i], pp);
     }
-    free(out);
-    free(cts);
+    free(mixes);
     free(subs);
     free(votes);
     free(tally);
     free(t_mix);
     free(t_ver);
-    free(c_dec);
-    free(c_prove);
-    free(pub_bytes);
     evmlr_voting_pp_clear(pp);
     evmlr_voting_sk_clear(sk);
 }

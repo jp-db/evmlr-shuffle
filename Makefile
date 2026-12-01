@@ -49,9 +49,8 @@ $(PREFIX)_commit_EXTRA    = fastrandombytes.o
 $(PREFIX)_hpke_EXTRA      = $(PREFIX)_otse.o $(PREFIX)_mlpke.o
 $(PREFIX)_shuffle_EXTRA   = $(PREFIX)_hpke.o $(PREFIX)_commit.o $(PREFIX)_mlpke.o $(PREFIX)_otse.o sha224-256.o fastrandombytes.o $(PREFIX)_challenge.o gaussian.o $(PREFIX)_zk.o $(PREFIX)_zk_proof.o
 $(PREFIX)_voting_EXTRA    = $(PREFIX)_shuffle.o $(PREFIX)_hpke.o $(PREFIX)_commit.o $(PREFIX)_mlpke.o $(PREFIX)_otse.o sha224-256.o fastrandombytes.o $(PREFIX)_challenge.o $(PREFIX)_ballot.o $(PREFIX)_user_proof.o gaussian.o $(PREFIX)_zk.o $(PREFIX)_zk_proof.o
-# The election includes evmlr_voting.c for its server step, so it links what
-# voting links.
-$(PREFIX)_election_EXTRA  = $($(PREFIX)_voting_EXTRA)
+# The election runs the protocol through evmlr_voting.c's functions.
+$(PREFIX)_election_EXTRA  = $(PREFIX)_voting.o $($(PREFIX)_voting_EXTRA)
 $(PREFIX)_ballot_EXTRA    = $(PREFIX)_hpke.o $(PREFIX)_mlpke.o $(PREFIX)_otse.o
 $(PREFIX)_user_proof_EXTRA = $(PREFIX)_ballot.o $(PREFIX)_hpke.o $(PREFIX)_mlpke.o $(PREFIX)_otse.o
 $(PREFIX)_zk_EXTRA        = sha224-256.o fastrandombytes.o
