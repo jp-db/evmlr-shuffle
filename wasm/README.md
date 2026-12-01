@@ -83,15 +83,33 @@ checked.
 
 ## Timings
 
-The voter's proof at two servers, on a Ryzen 7 5700X:
+The voter's proof on a Ryzen 7 5700X, wasm64 under Node 26. Peak memory is
+for proving alone, which is all a voter does. Verifying is the board's job,
+and the board runs natively.
 
-| | Prove | Verify | Peak memory |
-| --- | --- | --- | --- |
-| Native, AES-NI | 1.3 s | 0.85 s | 0.86 GB |
-| wasm64, Node 26 (`make -f Makefile.wasm bench`) | 3.75 s | 2.1 s | 1.2 GB |
+| Servers | Build | Prove | Verify | Peak memory (prover) | Proof |
+| --- | --- | --- | --- | --- | --- |
+| 2 | Native, AES-NI | 1.3 s | 0.85 s | 0.86 GB | 108.9 KiB |
+| 2 | wasm64 | 3.75 s | 2.1 s | 1.0 GB (1.2 GB with the verifier) | 108.9 KiB |
+| 3 | Native, AES-NI | 4.0 to 5.4 s | 2.35 to 3.3 s | 2.5 GB | 187.7 KiB |
+| 3 | wasm64 | 9.1 to 11.1 s | 4.7 to 5.8 s | 2.6 GB (3.2 GB with the verifier) | 187.7 KiB |
 
-Proofs made in wasm64 verify natively, and the other way round.
+The two-server wasm64 numbers come from `make -f Makefile.wasm bench`.
+At either size, proofs made in wasm64 verify natively, and the other way
+round.
 
-At three servers the native prover needs 2.5 GB, so expect about 3 GB in
-wasm64. Browsers may limit a page's memory below that, particularly on
-phones. The wasm build has not been run at three servers yet.
+The test suite is built for two servers. To run it at three:
+
+```sh
+make -f Makefile.wasm clean
+make -f Makefile.wasm test EXTRA_CFLAGS=-DUSER_K=3   # about two minutes, 3.3 GB
+make -f Makefile.wasm clean                          # back to the default
+```
+
+The 64 MB stack (`STACK_SIZE`) is enough at three servers. Natively, the
+prover overflows an 8 MB stack there.
+
+A browser voter at three servers therefore needs about 2.6 GB. That is
+within wasm64's limits, and desktop browsers should allow it, but this has
+not been tried. Mobile browsers often stop a page well before that. Two
+servers, at about 1 GB, is the safer target for phones.

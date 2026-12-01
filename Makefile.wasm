@@ -48,8 +48,9 @@ LIBS     = $(DEPS_PREFIX)/lib/liblazer.a $(DEPS_PREFIX)/lib/libhexl.a \
            $(DEPS_PREFIX)/lib/libflint.a $(DEPS_PREFIX)/lib/libmpfr.a $(DEPS_PREFIX)/lib/libgmp.a
 
 # LaZer's prover recurses deeply: natively it gets a 1 GiB thread stack
-# (evmlr_user_proof.c), here the main stack. 64 MB is enough at two servers.
-# The heap grows on demand; the voter's proof takes about 1.2 GB at two.
+# (evmlr_user_proof.c), here the main stack. 64 MB is enough at two servers
+# and at three. The heap grows on demand; the voter's proof takes about 1 GB
+# at two servers and 2.6 GB at three.
 STACK_SIZE ?= 64MB
 # The stack is part of the initial memory, so that must be larger.
 LDFLAGS = $(OPT) -m64 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=16GB -sINITIAL_MEMORY=128MB \

@@ -13,8 +13,8 @@
 # Why wasm64 (-m64, the memory64 proposal): LaZer passes its 64-bit limbs
 # straight to GMP's mpn functions, so GMP's limb must be 64 bits too. It is the
 # size of a long, which is 32 bits on wasm32 and 64 on wasm64. wasm64 also
-# lifts wasm32's 4 GB ceiling; the voter's proof needs about 1.2 GB at two
-# servers and 2.5 GB natively at three.
+# lifts wasm32's 4 GB ceiling; the voter's proof needs about 1 GB at two
+# servers and 2.6 GB at three.
 #
 # LaZer and HEXL are built from copies under wasm/deps64/src; the submodule and
 # the native build are not touched:
