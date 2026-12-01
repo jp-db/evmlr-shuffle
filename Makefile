@@ -38,7 +38,7 @@ LIBS    := $(LAZER_LIB) $(HEXL_LIB) -lmpfr $(LIBS)
 endif
 
 PREFIX  = evmlr
-TARGETS = mlpke commit otse hpke shuffle voting ballot zk zk_proof user_proof
+TARGETS = mlpke commit otse hpke shuffle voting ballot zk zk_proof user_proof serialize
 BINS    = $(TARGETS:%=$(PREFIX)_%.bin)
 
 # Objects every binary needs: shared helpers plus the test/benchmark harness.
@@ -49,6 +49,7 @@ $(PREFIX)_commit_EXTRA    = fastrandombytes.o
 $(PREFIX)_hpke_EXTRA      = $(PREFIX)_otse.o $(PREFIX)_mlpke.o
 $(PREFIX)_shuffle_EXTRA   = $(PREFIX)_hpke.o $(PREFIX)_commit.o $(PREFIX)_mlpke.o $(PREFIX)_otse.o sha224-256.o fastrandombytes.o $(PREFIX)_challenge.o gaussian.o $(PREFIX)_zk.o $(PREFIX)_zk_proof.o
 $(PREFIX)_voting_EXTRA    = $(PREFIX)_shuffle.o $(PREFIX)_hpke.o $(PREFIX)_commit.o $(PREFIX)_mlpke.o $(PREFIX)_otse.o sha224-256.o fastrandombytes.o $(PREFIX)_challenge.o $(PREFIX)_ballot.o $(PREFIX)_user_proof.o gaussian.o $(PREFIX)_zk.o $(PREFIX)_zk_proof.o
+$(PREFIX)_serialize_EXTRA = $(PREFIX)_voting.o $($(PREFIX)_voting_EXTRA)
 # The election runs the protocol through evmlr_voting.c's functions.
 $(PREFIX)_election_EXTRA  = $(PREFIX)_voting.o $($(PREFIX)_voting_EXTRA)
 $(PREFIX)_ballot_EXTRA    = $(PREFIX)_hpke.o $(PREFIX)_mlpke.o $(PREFIX)_otse.o
