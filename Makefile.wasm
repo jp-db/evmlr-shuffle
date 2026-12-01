@@ -1,26 +1,25 @@
-# WebAssembly build of the voter's side, with Emscripten, as wasm64 (-m64).
-# The native Makefile is unchanged; this one compiles the same sources with
-# emcc into wasm/build64:
-#
-#   evmlr_mlpke, otse, hpke    the encryption layers
-#   evmlr_ballot               a k-layer ballot and the secrets its proof needs
-#   evmlr_user_proof           the voter's proof of correct encryption (LaZer)
-#
-# Not built: the servers' side. evmlr_zk.c computes its NTT with AVX2
-# intrinsics, and the shuffle, the proof of shuffle and decryption, and voting
-# are built on it; they stay native.
+# WebAssembly build, with Emscripten, as wasm64 (-m64). The native Makefile
+# is unchanged; this one compiles the same sources with emcc into
+# wasm/build64, every party's side included: the encryption layers, the
+# ballot and the voter's LaZer proof, the shuffle with its ZK* proof of
+# shuffle and decryption, voting, serialization and the byte API.
 #
 # What differs from the native build:
 #
 #   getrandom, /dev/urandom   -> getentropy (crypto.getRandomValues in
 #                                browsers, randomFillSync in Node)
 #   cpucycles (rdtsc)         -> performance.now(), in nanoseconds
+#   AES-NI (fastrandombytes)  -> fastrandombytes_portable.c, a constant-time
+#                                bitsliced AES with the same output
+#   AVX2 (ZK*'s NTT), SSE4.1  -> unchanged sources, on Emscripten's x86 SIMD
+#   (the Gaussian sampler)       emulation over WebAssembly SIMD; gaussian.cpp
+#                                with wasm/compat/x86intrin.h
 #   LaZer's prover thread     -> the main stack (STACK_SIZE below); no
 #                                threads, so no SharedArrayBuffer is needed
 #   LaZer, HEXL, GMP, FLINT   -> built for wasm64 by wasm/build-deps.sh
 #
-# wasm64 needs an engine with memory64: Node 24 or later, Chrome 133,
-# Firefox 134.
+# The module needs an engine with memory64 and WebAssembly SIMD: Node 24 or
+# later, Chrome 133, Firefox 134.
 #
 # One-time setup (about ten minutes):
 #   git submodule update --init third_party/lazer
@@ -41,7 +40,12 @@ EXTRA_CFLAGS ?=
 DEPS_PREFIX ?= wasm/deps64/prefix
 B = wasm/build64
 
-CFLAGS   = $(OPT) -m64 -Wall -DEVMLR_LAZER -I. -I$(DEPS_PREFIX)/include $(EXTRA_CFLAGS)
+# WebAssembly SIMD, with Emscripten's AVX2 emulation for ZK*'s NTT and its
+# SSE4.1 emulation for the Gaussian sampler. Every file gets them, because
+# gaussian.h puts __m128d in a struct other files embed, and all must agree
+# on its layout.
+SIMDFLAGS = -msimd128 -mavx2
+CFLAGS   = $(OPT) -m64 $(SIMDFLAGS) -Wall -DEVMLR_LAZER -I. -Iwasm/compat -I$(DEPS_PREFIX)/include $(EXTRA_CFLAGS)
 DEPFLAGS = -MMD -MP
 # HEXL is C++, so the link goes through em++ for its runtime.
 LIBS     = $(DEPS_PREFIX)/lib/liblazer.a $(DEPS_PREFIX)/lib/libhexl.a \
@@ -60,25 +64,58 @@ LDFLAGS = $(OPT) -m64 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=16GB -sINITIAL_ME
 # EXIT_RUNTIME makes main's return the exit status.
 NODE_LDFLAGS = $(LDFLAGS) -sENVIRONMENT=node -sEXIT_RUNTIME=1
 
+# The library: an ES module exporting a factory, for browsers, workers and
+# Node. It exports the byte-string API of evmlr_api.h as is; wasm/evmlr.mjs
+# wraps it. Pointers and size_t are 64-bit (wasm64), voter ids int64_t: they
+# cross to JavaScript as BigInt or Number, which wasm/evmlr.mjs handles.
+LIB_FUNCS  = bytes_free strerror max_candidates servers_supported keygen params params_info cast
+LIB_FUNCS += check_ballot first_batch mix mix_info verify_mixes transcript verify results
+comma := ,
+empty :=
+space := $(empty) $(empty)
+LIB_EXPORTS = $(subst $(space),$(comma),$(strip $(LIB_FUNCS:%=_evmlr_%) _malloc _free))
+LIB_LDFLAGS = $(LDFLAGS) -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createEvmlrModule \
+	-sENVIRONMENT=web,worker,node \
+	-sEXPORTED_FUNCTIONS=$(LIB_EXPORTS) -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPU32,HEAP32,HEAPU64,HEAP64,UTF8ToString
+
 PREFIX  = evmlr
-TARGETS = mlpke otse hpke ballot user_proof
+TARGETS = mlpke commit otse hpke ballot user_proof zk zk_proof shuffle voting serialize api
 JS_BINS = $(TARGETS:%=$(B)/$(PREFIX)_%.js)
+LIB     = $(B)/evmlr.mjs
 
 COMMON_OBJS = $(PREFIX)_utils.o $(PREFIX)_crt.o test.o bench.o cpucycles.o randombytes.o
+# fastrandombytes.o keeps the global stream; the AES itself is portable.
+PRG_OBJS    = fastrandombytes.o fastrandombytes_portable.o
 
-# The same object lists as the native Makefile.
+# The same object lists as the native Makefile, with the portable PRG.
+$(PREFIX)_commit_EXTRA     = $(PRG_OBJS)
 $(PREFIX)_hpke_EXTRA       = $(PREFIX)_otse.o $(PREFIX)_mlpke.o
 $(PREFIX)_ballot_EXTRA     = $(PREFIX)_hpke.o $(PREFIX)_mlpke.o $(PREFIX)_otse.o
 $(PREFIX)_user_proof_EXTRA = $(PREFIX)_ballot.o $(PREFIX)_hpke.o $(PREFIX)_mlpke.o $(PREFIX)_otse.o
+$(PREFIX)_zk_EXTRA         = sha224-256.o $(PRG_OBJS)
+$(PREFIX)_zk_proof_EXTRA   = $(PREFIX)_zk.o sha224-256.o $(PRG_OBJS) gaussian.o
+$(PREFIX)_shuffle_EXTRA    = $(PREFIX)_hpke.o $(PREFIX)_commit.o $(PREFIX)_mlpke.o $(PREFIX)_otse.o sha224-256.o \
+                             $(PRG_OBJS) $(PREFIX)_challenge.o gaussian.o $(PREFIX)_zk.o $(PREFIX)_zk_proof.o
+$(PREFIX)_voting_EXTRA     = $(PREFIX)_shuffle.o $(PREFIX)_ballot.o $(PREFIX)_user_proof.o $($(PREFIX)_shuffle_EXTRA)
+$(PREFIX)_serialize_EXTRA  = $(PREFIX)_voting.o $($(PREFIX)_voting_EXTRA)
+$(PREFIX)_api_EXTRA        = $(PREFIX)_serialize.o $(PREFIX)_voting.o $($(PREFIX)_voting_EXTRA)
 
 # evmlr_user_proof.c includes lazer.h, whose inline functions hand LaZer's
 # limbs (unsigned long long) to GMP (unsigned long): see wasm/build-deps.sh.
 LAZER_CFLAGS = -Wno-incompatible-pointer-types -fno-strict-aliasing
 $(B)/$(PREFIX)_user_proof.o $(B)/$(PREFIX)_user_proof.main.o: CFLAGS += $(LAZER_CFLAGS)
 
-.PHONY: all bins test bench clean check-deps
+LIB_OBJS = $(addprefix $(B)/, $(PREFIX)_api.o $($(PREFIX)_api_EXTRA) $(COMMON_OBJS))
 
-all: bins
+.PHONY: all lib bins test bench demo clean check-deps
+
+all: lib bins
+
+lib: $(LIB)
+
+## demo: an election with separate parties, through the JS library (wasm/demo.mjs)
+demo: $(LIB)
+	$(NODE) wasm/demo.mjs
 
 bins: $(JS_BINS)
 
@@ -107,11 +144,20 @@ $(B):
 $(B)/%.js: $(B)/%.main.o $$(addprefix $(B)/,$$($$*_EXTRA)) $(addprefix $(B)/,$(COMMON_OBJS)) | check-deps
 	$(EMXX) $^ $(LIBS) $(NODE_LDFLAGS) -o $@
 
+$(LIB): $(LIB_OBJS) | check-deps
+	$(EMXX) $^ $(LIBS) $(LIB_LDFLAGS) -o $@
+
 $(B)/%.main.o: %.c | $(B) check-deps
 	$(EMCC) $(CFLAGS) $(DEPFLAGS) -DMAIN -c $< -o $@
 
 $(B)/%.o: %.c | $(B) check-deps
 	$(EMCC) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
+
+# gaussian.cpp and VCL, unchanged. VCL includes <smmintrin.h> itself, so the
+# compat header is forced in to define what Emscripten lacks (_mm_setcsr).
+# -Wno-parentheses: a VCL macro use that Emscripten's tmmintrin.h warns on.
+$(B)/gaussian.o: gaussian.cpp | $(B) check-deps
+	$(EMXX) $(CFLAGS) -include wasm/compat/x86intrin.h -Wno-parentheses $(DEPFLAGS) -c $< -o $@
 
 clean:
 	rm -rf $(B)

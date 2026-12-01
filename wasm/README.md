@@ -1,17 +1,22 @@
 # WebAssembly build (wasm64)
 
-The voter's side of the protocol builds to WebAssembly with Emscripten:
+Everything builds to WebAssembly with Emscripten, each party's side
+included:
 
 | Binary | What it tests |
 | --- | --- |
 | `evmlr_mlpke`, `evmlr_otse`, `evmlr_hpke` | The encryption layers |
+| `evmlr_commit` | The commitment scheme |
 | `evmlr_ballot` | A k-layer ballot, and the secrets its proof needs |
 | `evmlr_user_proof` | The voter's proof of correct encryption, with LaZer |
+| `evmlr_zk`, `evmlr_zk_proof` | ZK⋆'s arithmetic and proof system |
+| `evmlr_shuffle` | A server's proof of shuffle and decryption |
+| `evmlr_voting` | Every party's step, and the verification of a count |
+| `evmlr_serialize` | The byte encodings |
+| `evmlr_api` | An election through the byte API |
 
-The servers' side stays native. The ZK⋆ proof of shuffle and decryption
-(`evmlr_zk.c`) computes its NTT with AVX2 intrinsics, and the shuffle and
-voting are built on it. There is no JavaScript API yet; these are the test
-and benchmark binaries, run under Node.
+and `wasm/build64/evmlr.mjs` with `evmlr.wasm`, the library module that
+`wasm/evmlr.mjs` wraps for JavaScript (below).
 
 ## Building
 
@@ -22,8 +27,9 @@ patch and m4.
 ```sh
 git submodule update --init third_party/lazer
 wasm/build-deps.sh             # once, about ten minutes
-make -f Makefile.wasm test     # build, then run the test suites under Node
+make -f Makefile.wasm test     # build, then run the test suites under Node (about 7 min)
 make -f Makefile.wasm bench    # the benchmarks
+make -f Makefile.wasm demo     # an election through the JavaScript library
 node wasm/build64/evmlr_user_proof.js test
 ```
 
@@ -47,7 +53,8 @@ limb has to be 64 bits as well. A GMP limb is the size of a `long`: 32 bits
 on wasm32, 64 on wasm64 (`-m64`, WebAssembly's memory64). wasm64 also lifts
 wasm32's 4 GB address limit.
 
-The engine needs memory64: Node 24, Chrome 133 or Firefox 134 and later.
+The engine needs memory64 and WebAssembly SIMD: Node 24, Chrome 133 or
+Firefox 134 and later.
 
 ## What changes from the native build
 
@@ -58,6 +65,8 @@ The engine needs memory64: Node 24, Chrome 133 or Firefox 134 and later.
 | LaZer's prover on a thread with a 1 GiB stack | The main stack, 64 MB (`STACK_SIZE` in `Makefile.wasm`); no threads, so no `SharedArrayBuffer` |
 | LaZer with AES-NI | LaZer's generic AES, made constant-time and fast by `patches/lazer/0001` |
 | HEXL's AVX-512 kernels when the CPU has them | HEXL's scalar code |
+| AES-NI for the public expansions and the sampler's stream | `fastrandombytes_portable.c`, a constant-time bitsliced AES with the same output |
+| ZK⋆'s AVX2 NTT, the SSE4.1 Gaussian sampler | The same sources on Emscripten's x86 SIMD emulation over WebAssembly SIMD (`-msimd128 -mavx2`); `gaussian.cpp` with `wasm/compat/x86intrin.h` |
 
 LaZer is compiled with `-Wno-incompatible-pointer-types -fno-strict-aliasing`,
 and so is `evmlr_user_proof.c`, which includes `lazer.h`. LaZer's limb type is
@@ -80,6 +89,40 @@ checked.
 - `0002-emscripten.patch`: LaZer's `TARGET` becomes generic off x86-64, and
   Emscripten is added as a platform: headers, no x86 intrinsics, and add and
   subtract with carry through clang builtins.
+
+## The JavaScript library
+
+`wasm/evmlr.mjs` wraps `evmlr_api.h`: every value is a `Uint8Array` in the
+format of `evmlr_serialize.h`, the same bytes the native library reads and
+writes.
+
+```js
+import { loadEvmlr, BLANK } from './evmlr.mjs';
+const evmlr = await loadEvmlr();
+
+const { publicKey, keyPair } = evmlr.keygen();           // each server
+const pp = evmlr.params(await evmlr.electionId('...'),   // the authority
+                        [pk0, pk1], 8);                  // 2 servers, 8 candidates
+const ballot = evmlr.cast(pp, voterId, 3);               // a voter: candidate 3, or BLANK
+evmlr.checkBallot(pp, ballot);                           // the board; throws if invalid
+let batch = evmlr.firstBatch(pp, board);                 // server 0's input
+const step = evmlr.mix(pp, keyPair, batch, prevMix);     // each server: { batch, mix }
+evmlr.verifyMixes(pp, board, mixes);                     // before a server mixes
+const votes = evmlr.verify(pp, board, evmlr.transcript(pp, mixes));  // anyone
+```
+
+Votes are candidate numbers, or `BLANK` (-1). Voter ids are 64-bit: a
+`BigInt` or a safe-integer `Number` in, a `BigInt` out. Failures throw
+`EvmlrError` with the status of `evmlr_api.h`. Under wasm64 the library's
+pointers and `size_t` cross to JavaScript as `BigInt`; the wrapper converts
+them. Casting and checking take seconds and a gigabyte or more: in a page, run
+them in a Web Worker.
+
+`wasm/demo.mjs` runs an election with every party separate under Node
+(`EVMLR_DEMO_SERVERS=3` for three servers). At two servers, on a Ryzen 7
+5700X: casting 3 to 4.4 s a ballot, the board's check 1.8 s, a server's mix
+of 5 ballots 1.7 to 2.9 s with a 613 KiB record, the audit of the count 9 s,
+1.24 GB at the peak.
 
 ## Timings
 

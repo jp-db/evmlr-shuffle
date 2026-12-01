@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build what the voter's side needs for WebAssembly (wasm64), with Emscripten:
+# Build what the protocol needs for WebAssembly (wasm64), with Emscripten:
 # GMP, MPFR and FLINT, then Intel HEXL and LaZer from the submodule. The
 # result goes to wasm/deps64/prefix, which Makefile.wasm links against.
 #
