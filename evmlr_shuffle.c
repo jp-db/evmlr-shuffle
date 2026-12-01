@@ -13,12 +13,24 @@
 
 void lambda_setup(nmod_poly_mat_t Lambda, const nmod_poly_t lambda, const nmod_poly_t cyclo_poly, slong L);
 
-void evmlr_shuffle_ctx_init(evmlr_shuffle_ctx_t ctx, slong N, slong L, flint_rand_t state) {
-    slong com_N = N * (LOG_Q_CEIL > (2*ETA) * (K_LWE + L)
+slong evmlr_shuffle_com_len(slong N, slong L) {
+    return N * (LOG_Q_CEIL > (2*ETA) * (K_LWE + L)
             ? LOG_Q_CEIL
-            : (2*ETA) * (K_LWE + L)); // initialize with the biggest vector len used
-    evmlr_commit_ctx_init(ctx->com_ctx, com_N, state);
+            : (2*ETA) * (K_LWE + L)); // the biggest vector length used
+}
+
+void evmlr_shuffle_ctx_init(evmlr_shuffle_ctx_t ctx, slong N, slong L, flint_rand_t state) {
+    evmlr_commit_ctx_init(ctx->com_ctx, evmlr_shuffle_com_len(N, L), state);
     evmlr_hpke_ctx_init(ctx->hpke_ctx, L, state);
+    ctx->N = N;
+    ctx->L = L;
+}
+
+void evmlr_shuffle_ctx_init_seeded(evmlr_shuffle_ctx_t ctx, slong N, const evmlr_hpke_ctx_t hpke, const uint8_t seed[32]) {
+    slong L = hpke->otse_ctx->L;
+
+    evmlr_commit_ctx_init_seeded(ctx->com_ctx, evmlr_shuffle_com_len(N, L), seed);
+    evmlr_hpke_ctx_init_copy(ctx->hpke_ctx, hpke);
     ctx->N = N;
     ctx->L = L;
 }
@@ -979,6 +991,25 @@ size_t evmlr_shuffle_encode(uint8_t **out, const evmlr_shuffle_proof_t proof,
     shuffle_stmt_clear(&st, &ss);
     nmod_poly_clear(alpha); nmod_poly_clear(beta); nmod_poly_clear(lambda); nmod_poly_clear(gamma);
     return head + zk;
+}
+
+size_t evmlr_shuffle_bytes_min(const evmlr_shuffle_ctx_t ctx) {
+    return head_bytes(ctx);
+}
+
+int evmlr_shuffle_read_outputs(nmod_poly_mat_t *c_hat, const uint8_t *buf, size_t len,
+                               const evmlr_shuffle_ctx_t ctx) {
+    evmlr_commit_t D;
+    evmlr_packer_t pk;
+
+    for (slong i = 0; i < ctx->N; i++) nmod_poly_mat_init(c_hat[i], ctx->L, 1, MOD_Q);
+    if (len < head_bytes(ctx)) return 0;
+    evmlr_commit_init(D);
+    pk.buf = (uint8_t *) buf; pk.len = head_bytes(ctx); pk.bit = 0; pk.bad = 0;
+    evmlr_utils_unpack_mat(&pk, D->c);
+    for (slong i = 0; i < ctx->N; i++) evmlr_utils_unpack_mat(&pk, c_hat[i]);
+    evmlr_commit_clear(D);
+    return !pk.bad;
 }
 
 int evmlr_shuffle_verify_bytes(evmlr_shuffle_pp_t pp, const uint8_t *buf, size_t len,

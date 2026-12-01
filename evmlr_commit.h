@@ -1,6 +1,8 @@
 #ifndef EVMLR_SHUFFLE_EVMLR_COMMIT_H
 #define EVMLR_SHUFFLE_EVMLR_COMMIT_H
+#include <stdint.h>
 #include "evmlr_params.h"
+#include "fastrandombytes.h"
 
 // B := \sqrt{nL + n 2 K_SIS ETA^2}
 // public_parameters pp := (K_SIS, M_LEN, ETA, B, A_1, A_2)
@@ -20,6 +22,18 @@ typedef struct {
 typedef evmlr_commit_struct evmlr_commit_t[1];
 
 void evmlr_commit_ctx_init(evmlr_commit_ctx_t ctx, slong N, flint_rand_t state);
+
+// B^2 for a message of N polynomials (the ctx->b_sqr evmlr_commit_ctx_init sets)
+ulong compute_b(ulong N);
+
+// Like evmlr_commit_ctx_init, but A_1 and A_2 are expanded from a public
+// 32-byte seed (AES-256-CTR, the same bytes on every platform), so that no
+// party chooses the key and anyone can recompute it.
+void evmlr_commit_ctx_init_seeded(evmlr_commit_ctx_t ctx, slong N, const uint8_t seed[32]);
+
+// Fills mat with coefficients uniform mod its modulus, read from prg.
+// Deterministic: the same seed gives the same matrix on every platform.
+void evmlr_expand_uniform_mat(nmod_poly_mat_t mat, prg_t *prg);
 
 void evmlr_commit_ctx_clear(evmlr_commit_ctx_t ctx);
 

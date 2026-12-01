@@ -42,6 +42,11 @@ typedef evmlr_shuffle_proof_struct evmlr_shuffle_proof_t[1];
 
 void evmlr_shuffle_ctx_init(evmlr_shuffle_ctx_t ctx, slong N, slong L, flint_rand_t state);
 
+// A context for N messages over the OTSE matrices of hpke (copied), whose
+// commitment key is expanded from seed (see evmlr_commit_ctx_init_seeded).
+void evmlr_shuffle_ctx_init_seeded(evmlr_shuffle_ctx_t ctx, slong N, const evmlr_hpke_ctx_t hpke, const uint8_t seed[32]);
+// The commitment message length a context for N messages of length L uses.
+slong evmlr_shuffle_com_len(slong N, slong L);
 void evmlr_shuffle_ctx_clear(evmlr_shuffle_ctx_t ctx);
 
 void evmlr_proof_init(evmlr_shuffle_proof_t proof, const evmlr_shuffle_ctx_t ctx);
@@ -74,6 +79,19 @@ size_t evmlr_shuffle_encode(uint8_t **out, const evmlr_shuffle_proof_t proof,
  * that verifies.
  */
 int evmlr_shuffle_verify_bytes(evmlr_shuffle_pp_t pp, const uint8_t *buf, size_t len,
+                               const evmlr_shuffle_ctx_t ctx);
+
+/** The least length a server's publication can have: D, c_hat, P, W and u. */
+size_t evmlr_shuffle_bytes_min(const evmlr_shuffle_ctx_t ctx);
+
+/**
+ * Reads the outputs c_hat (ctx->N matrices of ctx->L x 1, initialised here,
+ * also on failure) from the start of a server's publication, without
+ * verifying anything. Returns 0 if the bytes are too short or a coefficient
+ * is unreduced. The next server takes its input from them; whether they are
+ * what the server proved is for evmlr_shuffle_verify_bytes.
+ */
+int evmlr_shuffle_read_outputs(nmod_poly_mat_t *c_hat, const uint8_t *buf, size_t len,
                                const evmlr_shuffle_ctx_t ctx);
 
 #endif //EVMLR_SHUFFLE_EVMLR_SHUFFLE_H
