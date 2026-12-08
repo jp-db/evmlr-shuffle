@@ -501,52 +501,102 @@ int evmlr_verify(int32_t *votes, size_t cap, size_t *n_votes, const uint8_t *pp_
     return st;
 }
 
+static void free_mixes(evmlr_voting_mix_struct *mx, size_t m) {
+    for (size_t j = 0; mx != NULL && j < m; j++) {
+        evmlr_voting_mix_clear(&mx[j]); /* calloc'd: records never read are empty */
+    }
+    free(mx);
+}
+
+/* The records of servers 0..m - 1, in that order. Free *mx with free_mixes
+ * on EVMLR_OK; on failure it is NULL. */
+static int decode_mixes(evmlr_voting_mix_struct **mx, const evmlr_voting_pp_t pp,
+                        const uint8_t *const *mixes, const size_t *mix_lens, size_t m) {
+    int st = EVMLR_OK;
+
+    *mx = NULL;
+    if (m > (size_t) pp->k || (m > 0 && (mixes == NULL || mix_lens == NULL))) {
+        return EVMLR_ERR_ARG;
+    }
+    if ((*mx = (evmlr_voting_mix_struct *) calloc(m ? m : 1, sizeof(**mx))) == NULL) {
+        return EVMLR_ERR_NOMEM;
+    }
+    for (size_t j = 0; st == EVMLR_OK && j < m; j++) {
+        st = evmlr_deserialize_mix(&(*mx)[j], pp, mixes[j], mix_lens[j]); /* a failed decode leaves it empty */
+        if (st == EVMLR_OK && (*mx)[j].j != (slong) j) {
+            st = EVMLR_ERR_ARG; /* out of order */
+        }
+    }
+    if (st != EVMLR_OK) {
+        free_mixes(*mx, m);
+        *mx = NULL;
+    }
+    return st;
+}
+
 int evmlr_verify_mixes(uint32_t *n_out, const uint8_t *pp_in, size_t pp_len,
                        const uint8_t *const *ballots, const size_t *ballot_lens, size_t n,
                        const uint8_t *const *mixes, const size_t *mix_lens, size_t m) {
     evmlr_voting_submission_struct *subs;
-    evmlr_voting_mix_struct *mx = NULL;
+    evmlr_voting_mix_struct *mx;
     evmlr_voting_pp_t pp;
-    size_t got = 0;
     slong out;
     int st;
 
     if (n_out != NULL) {
         *n_out = 0;
     }
-    if (m > 0 && (mixes == NULL || mix_lens == NULL)) {
+    if ((st = evmlr_deserialize_pp(pp, pp_in, pp_len)) != EVMLR_OK) {
+        return st;
+    }
+    if ((st = decode_mixes(&mx, pp, mixes, mix_lens, m)) == EVMLR_OK) {
+        if ((st = decode_ballots(&subs, pp, ballots, ballot_lens, n)) == EVMLR_OK) {
+            out = evmlr_voting_verify_mixes(mx, (slong) m, (const evmlr_voting_submission_t *) subs, (slong) n, pp);
+            if (out < 0) {
+                st = EVMLR_ERR_INVALID;
+            } else if (n_out != NULL) {
+                *n_out = (uint32_t) out;
+            }
+            free_ballots(subs, n, pp);
+        }
+        free_mixes(mx, m);
+    }
+    evmlr_voting_pp_clear(pp);
+    return st;
+}
+
+int evmlr_verify_mixes_from(evmlr_bytes *out_batch, const uint8_t *pp_in, size_t pp_len,
+                            const uint8_t *first_in, size_t first_len,
+                            const uint8_t *const *mixes, const size_t *mix_lens, size_t m) {
+    evmlr_voting_mix_struct *mx;
+    evmlr_voting_batch_t first, out;
+    evmlr_voting_pp_t pp;
+    int st;
+
+    empty(out_batch);
+    if (out_batch == NULL) {
         return EVMLR_ERR_ARG;
     }
     if ((st = evmlr_deserialize_pp(pp, pp_in, pp_len)) != EVMLR_OK) {
         return st;
     }
-    if (m > (size_t) pp->k) {
-        st = EVMLR_ERR_ARG;
-    } else if ((mx = (evmlr_voting_mix_struct *) calloc(m ? m : 1, sizeof(*mx))) == NULL) {
-        st = EVMLR_ERR_NOMEM;
-    }
-    for (; st == EVMLR_OK && got < m; got++) {
-        st = evmlr_deserialize_mix(&mx[got], pp, mixes[got], mix_lens[got]);
-        if (st != EVMLR_OK) {
-            break; /* a failed decode leaves the record empty */
+    if ((st = decode_mixes(&mx, pp, mixes, mix_lens, m)) == EVMLR_OK) {
+        if ((st = evmlr_deserialize_batch(first, pp, first_in, first_len)) == EVMLR_OK) {
+            if (first->layer != 0) {
+                st = EVMLR_ERR_ARG;
+            } else if (evmlr_voting_verify_mixes_from(out, mx, (slong) m, first, pp) < 0) {
+                st = EVMLR_ERR_INVALID;
+            } else {
+                evmlr_buf_t b;
+
+                evmlr_buf_init(&b);
+                st = take(out_batch, &b, evmlr_serialize_batch(&b, out, pp));
+                evmlr_voting_batch_clear(out);
+            }
+            evmlr_voting_batch_clear(first);
         }
-        if (mx[got].j != (slong) got) {
-            st = EVMLR_ERR_ARG; /* out of order */
-        }
+        free_mixes(mx, m);
     }
-    if (st == EVMLR_OK && (st = decode_ballots(&subs, pp, ballots, ballot_lens, n)) == EVMLR_OK) {
-        out = evmlr_voting_verify_mixes(mx, (slong) m, (const evmlr_voting_submission_t *) subs, (slong) n, pp);
-        if (out < 0) {
-            st = EVMLR_ERR_INVALID;
-        } else if (n_out != NULL) {
-            *n_out = (uint32_t) out;
-        }
-        free_ballots(subs, n, pp);
-    }
-    for (size_t j = 0; mx != NULL && j < m; j++) {
-        evmlr_voting_mix_clear(&mx[j]); /* calloc'd: records never read are empty */
-    }
-    free(mx);
     evmlr_voting_pp_clear(pp);
     return st;
 }
@@ -721,6 +771,36 @@ static void test(void) {
         lens[1] = mix_len[0];
         TEST_ASSERT(evmlr_verify_mixes(NULL, pp.data, pp.len, ballot_ptr, ballot_len, 6, ptrs, lens, 2) == EVMLR_ERR_ARG, end);
         TEST_ASSERT(evmlr_verify_mixes(NULL, pp.data, pp.len, ballot_ptr, ballot_len, 6, mix_ptr, mix_len, K + 1) == EVMLR_ERR_ARG, end);
+    } TEST_END;
+
+    TEST_ONCE("api: records verify from the first batch, which gives each server's output") {
+        const uint8_t *ptrs[K];
+        uint8_t *bad;
+        evmlr_bytes out;
+        int st;
+        for (size_t m = 0; m <= K; m++) {
+            TEST_ASSERT(evmlr_verify_mixes_from(&out, pp.data, pp.len, batch[0].data, batch[0].len, mix_ptr, mix_len, m) == EVMLR_OK, end);
+            st = out.len == batch[m].len && memcmp(out.data, batch[m].data, out.len) == 0;
+            evmlr_bytes_free(&out);
+            TEST_ASSERT(st, end);
+        }
+        bad = (uint8_t *) malloc(mixes[K - 1].len);
+        memcpy(bad, mixes[K - 1].data, mixes[K - 1].len);
+        bad[mixes[K - 1].len - 100] ^= 0x01; /* inside the last proof */
+        memcpy(ptrs, mix_ptr, sizeof(ptrs));
+        ptrs[K - 1] = bad;
+        st = evmlr_verify_mixes_from(&out, pp.data, pp.len, batch[0].data, batch[0].len, ptrs, mix_len, K);
+        free(bad);
+        TEST_ASSERT(st == EVMLR_ERR_INVALID && out.data == NULL, end);
+        /* Not server 0's batch, and a first batch of other ballots. */
+        TEST_ASSERT(evmlr_verify_mixes_from(&out, pp.data, pp.len, batch[1].data, batch[1].len, mix_ptr, mix_len, 1) == EVMLR_ERR_ARG, end);
+        {
+            evmlr_bytes other;
+            TEST_ASSERT(evmlr_first_batch(&other, pp.data, pp.len, ballot_ptr, ballot_len, 5) == EVMLR_OK, end);
+            st = evmlr_verify_mixes_from(&out, pp.data, pp.len, other.data, other.len, mix_ptr, mix_len, 1);
+            evmlr_bytes_free(&other);
+            TEST_ASSERT(st == EVMLR_ERR_INVALID, end);
+        }
     } TEST_END;
 
     TEST_ONCE("api: the last batch holds the votes, and the auditor gets the same") {

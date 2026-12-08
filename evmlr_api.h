@@ -183,6 +183,19 @@ int evmlr_verify_mixes(uint32_t *n_out, const uint8_t *pp, size_t pp_len,
                        const uint8_t *const *ballots, const size_t *ballot_lens, size_t n,
                        const uint8_t *const *mixes, const size_t *mix_lens, size_t m);
 
+/**
+ * evmlr_verify_mixes from the first batch instead of the ballots: no
+ * ballot's proof is checked. Only for a caller that made @p first_batch
+ * itself, from the board, with evmlr_first_batch (a board that checks each
+ * record as it arrives); an auditor uses evmlr_verify. On success writes to
+ * @p out_batch the batch that record m - 1 says was output (for m = 0:
+ * first_batch); for m = k, evmlr_results reads the votes from it.
+ * EVMLR_ERR_ARG also if first_batch is not for server 0.
+ */
+int evmlr_verify_mixes_from(evmlr_bytes *out_batch, const uint8_t *pp, size_t pp_len,
+                            const uint8_t *first_batch, size_t first_len,
+                            const uint8_t *const *mixes, const size_t *mix_lens, size_t m);
+
 /** The k mix records (in server order) as one counting transcript. */
 int evmlr_transcript(evmlr_bytes *transcript, const uint8_t *pp, size_t pp_len,
                      const uint8_t *const *mixes, const size_t *mix_lens, size_t k);

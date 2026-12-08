@@ -200,11 +200,12 @@ ballot with a valid one of their own.
 `evmlr_api.h` is the entry point for an external application: a C ABI on
 byte strings, with no FLINT types in the header, one function per party and
 step (`evmlr_keygen`, `evmlr_params`, `evmlr_cast`, `evmlr_check_ballot`,
-`evmlr_first_batch`, `evmlr_verify_mixes`, `evmlr_mix`, `evmlr_mix_info`,
-`evmlr_transcript`, `evmlr_verify`, `evmlr_results`). A vote is a candidate
+`evmlr_first_batch`, `evmlr_verify_mixes`, `evmlr_verify_mixes_from`,
+`evmlr_mix`, `evmlr_mix_info`, `evmlr_transcript`, `evmlr_verify`, `evmlr_results`). A vote is a candidate
 number or `EVMLR_BLANK`; voter ids are `int64_t` in every build, the
 browser's included. `make shared` builds it into `libevmlr.so`; the
-WebAssembly module exports the same functions, and `wasm/evmlr.mjs` wraps
+WebAssembly module exports the same functions (except
+`evmlr_verify_mixes_from`, which only a board needs), and `wasm/evmlr.mjs` wraps
 them for JavaScript. `make api` runs an election through it end to end.
 
 `evmlr_serialize.h` defines the bytes: public parameters, a server's public
@@ -275,9 +276,10 @@ so editing it rebuilds everything that depends on it.
 - [ ] The voter's proof needs about 0.9 GB at two servers, 2.5 GB at three and
       4.5 GB at four (LaZer's prover), natively and in WebAssembly alike; the
       voting test runs it at `VOTING_TEST_K` (2).
-- [ ] Every count re-checks every ballot's proof (about 0.85 s each at two
-      servers, 2.4 s at three): `evmlr_verify_mixes`, called by each server
-      before it mixes, does it again each time. A board that publishes which
+- [ ] In a count, each server re-checks every ballot's proof before it mixes
+      (about 0.85 s each at two servers, 2.4 s at three). The board needs to
+      only once, for the first batch: `evmlr_verify_mixes_from` checks the
+      records from there. A board that publishes which
       ballots it accepted could let servers start from
       `evmlr_voting_batch_from_checked`, trading that for trusting the board.
 - [x] Voters prove correct encryption of their whole ballot (LaZer), checked
