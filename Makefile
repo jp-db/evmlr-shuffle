@@ -45,16 +45,19 @@ BINS    = $(TARGETS:%=$(PREFIX)_%.bin)
 COMMON_OBJS = $(PREFIX)_utils.o $(PREFIX)_crt.o test.o bench.o cpucycles.o randombytes.o
 
 # Extra objects required by individual binaries.
+# What evmlr_mlpke.c expands a public key's matrix with.
+EXPAND_OBJS = $(PREFIX)_commit.o sha224-256.o fastrandombytes.o
 $(PREFIX)_commit_EXTRA    = fastrandombytes.o
-$(PREFIX)_hpke_EXTRA      = $(PREFIX)_otse.o $(PREFIX)_mlpke.o
+$(PREFIX)_mlpke_EXTRA     = $(EXPAND_OBJS)
+$(PREFIX)_hpke_EXTRA      = $(PREFIX)_otse.o $(PREFIX)_mlpke.o $(EXPAND_OBJS)
 $(PREFIX)_shuffle_EXTRA   = $(PREFIX)_hpke.o $(PREFIX)_commit.o $(PREFIX)_mlpke.o $(PREFIX)_otse.o sha224-256.o fastrandombytes.o $(PREFIX)_challenge.o gaussian.o $(PREFIX)_zk.o $(PREFIX)_zk_proof.o
 $(PREFIX)_voting_EXTRA    = $(PREFIX)_shuffle.o $(PREFIX)_hpke.o $(PREFIX)_commit.o $(PREFIX)_mlpke.o $(PREFIX)_otse.o sha224-256.o fastrandombytes.o $(PREFIX)_challenge.o $(PREFIX)_ballot.o $(PREFIX)_user_proof.o gaussian.o $(PREFIX)_zk.o $(PREFIX)_zk_proof.o
 $(PREFIX)_serialize_EXTRA = $(PREFIX)_voting.o $($(PREFIX)_voting_EXTRA)
 $(PREFIX)_api_EXTRA       = $(PREFIX)_serialize.o $(PREFIX)_voting.o $($(PREFIX)_voting_EXTRA)
 # The election runs the protocol through evmlr_voting.c's functions.
 $(PREFIX)_election_EXTRA  = $(PREFIX)_voting.o $($(PREFIX)_voting_EXTRA)
-$(PREFIX)_ballot_EXTRA    = $(PREFIX)_hpke.o $(PREFIX)_mlpke.o $(PREFIX)_otse.o
-$(PREFIX)_user_proof_EXTRA = $(PREFIX)_ballot.o $(PREFIX)_hpke.o $(PREFIX)_mlpke.o $(PREFIX)_otse.o
+$(PREFIX)_ballot_EXTRA    = $(PREFIX)_hpke.o $(PREFIX)_mlpke.o $(PREFIX)_otse.o $(EXPAND_OBJS)
+$(PREFIX)_user_proof_EXTRA = $(PREFIX)_ballot.o $(PREFIX)_hpke.o $(PREFIX)_mlpke.o $(PREFIX)_otse.o $(EXPAND_OBJS)
 $(PREFIX)_zk_EXTRA        = sha224-256.o fastrandombytes.o
 $(PREFIX)_zk_proof_EXTRA  = $(PREFIX)_zk.o sha224-256.o fastrandombytes.o gaussian.o
 

@@ -394,11 +394,12 @@ int evmlr_serialize_pp(evmlr_buf_t *out, const evmlr_voting_pp_t pp) {
     put_u32(&w, (uint64_t) pp->k);
     put_u32(&w, (uint64_t) pp->ncand);
     for (slong j = 0; j < pp->k; j++) {
-        put_mat(&w, pp->pks[j]->A);
+        put_bytes(&w, pp->pks[j]->seed, EVMLR_MLPKE_SEED_LEN);
         put_mat(&w, pp->pks[j]->t);
     }
-    /* The OTSE matrices are derived from the election id and k (see
-     * evmlr_voting_pp_init), so they are not encoded. */
+    /* The OTSE matrices are derived from the election id and k, and each
+     * server's A from its seed (see evmlr_voting_pp_init), so they are not
+     * encoded. */
     return w.err;
 }
 
@@ -410,6 +411,17 @@ static void pk_init(evmlr_mlpke_pk_struct *pk) {
 static void pk_clear(evmlr_mlpke_pk_struct *pk) {
     nmod_poly_mat_clear(pk->A);
     nmod_poly_mat_clear(pk->t);
+}
+
+/* The seed and t; A is expanded from the seed. */
+static void get_pk(reader_t *r, evmlr_mlpke_pk_struct *pk) {
+    if (need(r, EVMLR_MLPKE_SEED_LEN)) {
+        memcpy(pk->seed, r->p, EVMLR_MLPKE_SEED_LEN);
+        r->p += EVMLR_MLPKE_SEED_LEN;
+        r->left -= EVMLR_MLPKE_SEED_LEN;
+        evmlr_mlpke_expand_A(pk->A, pk->seed);
+    }
+    get_mat(r, pk->t);
 }
 
 int evmlr_deserialize_pp(evmlr_voting_pp_t pp, const uint8_t *in, size_t len) {
@@ -432,7 +444,7 @@ int evmlr_deserialize_pp(evmlr_voting_pp_t pp, const uint8_t *in, size_t len) {
         return EVMLR_SER_ERR_SHAPE;
     }
     /* Every polynomial takes at least its 2-byte length. */
-    if (k * (K_LWE * K_LWE + K_LWE) > r.left / 2) {
+    if (k * (EVMLR_MLPKE_SEED_LEN + 2 * K_LWE) > r.left) {
         return EVMLR_SER_ERR_TRUNCATED;
     }
     pks = (evmlr_mlpke_pk_t *) malloc((size_t) k * sizeof(evmlr_mlpke_pk_t));
@@ -443,8 +455,7 @@ int evmlr_deserialize_pp(evmlr_voting_pp_t pp, const uint8_t *in, size_t len) {
         pk_init(pks[j]);
     }
     for (uint64_t j = 0; j < k && !r.err; j++) {
-        get_mat(&r, pks[j]->A);
-        get_mat(&r, pks[j]->t);
+        get_pk(&r, pks[j]);
     }
     if (!close_reader(&r)) {
         evmlr_voting_pp_init(pp, id, (slong) k, (slong) ncand, (const evmlr_mlpke_pk_t *) pks);
@@ -464,7 +475,7 @@ int evmlr_serialize_pk(evmlr_buf_t *out, const evmlr_mlpke_pk_t pk) {
     writer_t w = { out, 0 };
 
     put_header(&w, EVMLR_SER_PK);
-    put_mat(&w, pk->A);
+    put_bytes(&w, pk->seed, EVMLR_MLPKE_SEED_LEN);
     put_mat(&w, pk->t);
     return w.err;
 }
@@ -476,8 +487,7 @@ int evmlr_deserialize_pk(evmlr_mlpke_pk_t pk, const uint8_t *in, size_t len) {
         return r.err;
     }
     pk_init(pk);
-    get_mat(&r, pk->A);
-    get_mat(&r, pk->t);
+    get_pk(&r, pk);
     if (close_reader(&r)) {
         pk_clear(pk);
     }
@@ -489,7 +499,7 @@ int evmlr_serialize_keypair(evmlr_buf_t *out, const evmlr_mlpke_keypair_t kp) {
 
     put_header(&w, EVMLR_SER_KEYPAIR);
     put_mat(&w, kp->sk->s);
-    put_mat(&w, kp->pk->A);
+    put_bytes(&w, kp->pk->seed, EVMLR_MLPKE_SEED_LEN);
     put_mat(&w, kp->pk->t);
     return w.err;
 }
@@ -526,8 +536,7 @@ int evmlr_deserialize_keypair(evmlr_mlpke_keypair_t kp, const uint8_t *in, size_
     nmod_poly_mat_init(kp->sk->s, K_LWE, 1, MOD_Q);
     pk_init(kp->pk);
     get_mat(&r, kp->sk->s);
-    get_mat(&r, kp->pk->A);
-    get_mat(&r, kp->pk->t);
+    get_pk(&r, kp->pk);
     if (!close_reader(&r) && !keypair_consistent(kp)) {
         r.err = EVMLR_SER_ERR_KEY;
     }
@@ -896,7 +905,8 @@ static void test(flint_rand_t state) {
         evmlr_buf_clear(&b1);
         evmlr_serialize_keypair(&b1, kp);
         ok = evmlr_deserialize_keypair(kp2, b1.data, b1.len) == EVMLR_SER_OK
-          && nmod_poly_mat_equal(kp2->sk->s, kp->sk->s) && nmod_poly_mat_equal(kp2->pk->t, kp->pk->t);
+          && nmod_poly_mat_equal(kp2->sk->s, kp->sk->s) && nmod_poly_mat_equal(kp2->pk->t, kp->pk->t)
+          && nmod_poly_mat_equal(kp2->pk->A, kp->pk->A);
         evmlr_mlpke_keypair_clear(kp2);
         // kp's secret with server 0's public key
         *mixed->sk = *kp->sk;

@@ -103,7 +103,8 @@ void evmlr_voting_keygen(evmlr_mlpke_keypair_t kp, flint_rand_t state);
 // The public parameters of an election with k servers whose public keys are
 // pks[0..k-1] (copied), in mixing order, and ncand candidates (1 to
 // DEGREE_N). The OTSE matrices are expanded from a hash of the election id
-// and k. Returns EVMLR_VOTING_OK, or EVMLR_VOTING_ERR_ARG (and initialises
+// and k, and each server's A from a hash of its key's seed: pks[j]->A is not
+// read. Returns EVMLR_VOTING_OK, or EVMLR_VOTING_ERR_ARG (and initialises
 // nothing) if k or ncand is out of range.
 int evmlr_voting_pp_init(evmlr_voting_pp_t pp, const uint8_t election_id[EVMLR_ELECTION_ID_LEN],
                          slong k, slong ncand, const evmlr_mlpke_pk_t* pks);

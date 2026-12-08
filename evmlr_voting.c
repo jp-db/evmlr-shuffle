@@ -189,7 +189,10 @@ int evmlr_voting_pp_init(evmlr_voting_pp_t pp, const uint8_t election_id[EVMLR_E
     for (slong j = 0; j < k; j++) {
         nmod_poly_mat_init(pp->pks[j]->A, K_LWE, K_LWE, MOD_Q);
         nmod_poly_mat_init(pp->pks[j]->t, K_LWE, 1, MOD_Q);
-        nmod_poly_mat_set(pp->pks[j]->A, pks[j]->A);
+        // A is expanded here from the server's seed, whatever pks[j]->A
+        // holds: a server that chose A could have several secret keys.
+        memcpy(pp->pks[j]->seed, pks[j]->seed, EVMLR_MLPKE_SEED_LEN);
+        evmlr_mlpke_expand_A(pp->pks[j]->A, pp->pks[j]->seed);
         nmod_poly_mat_set(pp->pks[j]->t, pks[j]->t);
     }
     return EVMLR_VOTING_OK;
@@ -1011,6 +1014,32 @@ static void test_voting_parties(flint_rand_t state) {
 
     TEST_ONCE("voting: another election id gives other OTSE matrices") {
         TEST_ASSERT(!nmod_poly_mat_equal(pp1->hpke_ctx->otse_ctx->H, pp3->hpke_ctx->otse_ctx->H), end);
+    } TEST_END;
+
+    TEST_ONCE("voting: a server cannot choose the matrix of its public key") {
+        // With A = 0 and t = 0, any short s would be a secret key, and the
+        // server could pick one after seeing the ballots.
+        evmlr_mlpke_keypair_t bad;
+        evmlr_voting_batch_t in, out;
+        evmlr_voting_mix_t mx;
+        evmlr_voting_pp_t pp;
+        int same, st;
+
+        evmlr_voting_keygen(bad, state);
+        nmod_poly_mat_zero(bad->pk->A);
+        nmod_poly_mat_zero(bad->pk->t);
+        nmod_poly_mat_zero(bad->sk->s);
+        pks[0][0] = bad->pk[0];
+        evmlr_voting_pp_init(pp, id, k, 8, (const evmlr_mlpke_pk_t *) pks);
+        pks[0][0] = kp[0]->pk[0];
+        same = nmod_poly_mat_equal(pp->pks[0]->A, bad->pk->A);
+        evmlr_voting_batch_init(in, k, 0, 2);
+        st = evmlr_voting_mix_step(out, mx, in, bad, pp, state);
+        evmlr_voting_batch_clear(in);
+        evmlr_voting_pp_clear(pp);
+        evmlr_mlpke_keypair_clear(bad);
+        TEST_ASSERT(!same && st == EVMLR_VOTING_ERR_KEY
+                    && nmod_poly_mat_equal(pp1->pks[0]->A, kp[0]->pk->A), end);
     } TEST_END;
 
     TEST_ONCE("voting: parameters are refused for k = 0 or a number of candidates out of range") {

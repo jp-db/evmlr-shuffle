@@ -83,7 +83,7 @@ static double now_s(void) {
  * without the cache, the board's check of every proof included. A file made
  * for another size, or by an older version, is refused. The votes are the
  * tests' oracle only. */
-#define CACHE_MAGIC "evmlr-ballots-2"
+#define CACHE_MAGIC "evmlr-ballots-3"
 
 typedef struct {
     slong n, ncand, k;

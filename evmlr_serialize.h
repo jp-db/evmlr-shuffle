@@ -52,7 +52,10 @@
  * carry the number of candidates; a batch carries ciphertexts only and a mix
  * record a server's publication, with no rejections. Nothing of version 4
  * would verify, so it is refused as a version. */
-#define EVMLR_SER_VERSION 5
+/* 6: a public key is a 32-byte seed and t; its matrix A is expanded from the
+ * seed, so a server cannot choose it (evmlr_mlpke_expand_A). Keys and
+ * parameters of version 5 carry an A their server chose, and are refused. */
+#define EVMLR_SER_VERSION 6
 #define EVMLR_SER_HEADER_LEN 20
 
 typedef enum {
@@ -101,8 +104,8 @@ const char *evmlr_ser_strerror(int status);
 int evmlr_ser_peek_type(const uint8_t *in, size_t len);
 
 /* Public parameters: the election id, k, the number of candidates and the
- * servers' public keys. The OTSE matrices are not encoded: import derives
- * them (evmlr_voting_pp_init), as every party derives the shuffle's
+ * servers' public keys. The OTSE matrices and the servers' matrices A are not
+ * encoded: import derives them (evmlr_voting_pp_init), as every party derives the shuffle's
  * commitment key. */
 int evmlr_serialize_pp(evmlr_buf_t *out, const evmlr_voting_pp_t pp);
 int evmlr_deserialize_pp(evmlr_voting_pp_t pp, const uint8_t *in, size_t len);

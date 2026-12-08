@@ -165,8 +165,8 @@ Each party runs only its own step, and only bytes pass between them:
    key (`evmlr_voting_keygen`);
 2. the public parameters are built from the election id, the number of
    candidates and the k public keys (`evmlr_voting_pp_init`). The OTSE
-   matrices and the shuffle's commitment key are expanded from hashes, so
-   nobody chooses them;
+   matrices, the shuffle's commitment key and the matrix A of each server's
+   key are expanded from hashes, so nobody chooses them;
 3. a voter casts a ballot, a vote for one candidate or a blank one, with one
    LaZer proof that it is a correct k-layer encryption of such a vote. The
    bulletin board accepts a ballot only if `evmlr_voting_check_ballot`
@@ -211,8 +211,8 @@ them for JavaScript. `make api` runs an election through it end to end.
 key and key pair, ballots, the batches servers hand on, mix records and
 counting transcripts. They are platform-independent: a ballot cast in the
 browser build verifies in the native one, and a mix record made by either
-verifies in the other. Format version 5; nothing of the earlier formats
-would verify, so they are refused.
+verifies in the other. Format version 6; earlier formats are
+refused.
 
 To tweak the parameters of the schemes, mainly the number of messages, you can
 modify `evmlr_params.h` in the root directory. Header dependencies are tracked,
@@ -241,6 +241,10 @@ so editing it rebuilds everything that depends on it.
 - [x] Derive the OTSE matrices and the shuffle's commitment key from hashes
       of the election, so that a separate server or verifier recomputes them
       and nobody chooses them.
+- [x] Expand the matrix A of each server's public key from a hash of a public
+      seed. Servers used to choose A: one that published A = 0 and t = 0 had
+      every short vector as a valid secret key, could pick one after seeing
+      the ballots, and so destroy a vote in a count that still verified.
 - [ ] Optimize the implementation for performance. Multiplication in R_q now
       uses the CRT decomposition (`evmlr_crt.c`); the remaining headroom is in
       keeping operands in the split representation between operations instead

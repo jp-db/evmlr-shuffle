@@ -1,5 +1,8 @@
+#include <string.h>
 #include "evmlr_mlpke.h"
+#include "evmlr_commit.h"
 #include "evmlr_utils.h"
+#include "sha.h"
 #ifdef MAIN
 #include "test.h"
 #include "bench.h"
@@ -17,6 +20,21 @@ void evmlr_mlpke_ctx_clear(evmlr_mlpke_ctx_t ctx) {
     nmod_poly_clear(ctx->cyclo_poly);
 }
 
+void evmlr_mlpke_expand_A(nmod_poly_mat_t A, const uint8_t seed[EVMLR_MLPKE_SEED_LEN]) {
+    static const char domain[] = "evmlr mlpke matrix v1";
+    uint8_t key[SHA256HashSize];
+    SHA256Context sha;
+    prg_t prg;
+
+    SHA256Reset(&sha);
+    SHA256Input(&sha, (const uint8_t *) domain, sizeof(domain) - 1);
+    SHA256Input(&sha, seed, EVMLR_MLPKE_SEED_LEN);
+    SHA256Result(&sha, key);
+    prg_setseed(&prg, key);
+    evmlr_expand_uniform_mat(A, &prg);
+    memset(&prg, 0, sizeof(prg));
+}
+
 void evmlr_mlpke_keypair_gen(evmlr_mlpke_keypair_t keypair, flint_rand_t state, const evmlr_mlpke_ctx_t ctx) {
     // Generate secret key s and error e with coefficients from B_eta
     nmod_poly_mat_t e;
@@ -25,9 +43,10 @@ void evmlr_mlpke_keypair_gen(evmlr_mlpke_keypair_t keypair, flint_rand_t state, 
     evmlr_utils_binom_sample_mat_ring(keypair->sk->s, ETA);
     evmlr_utils_binom_sample_mat_ring(e, ETA);
 
-    // Generate public matrix A with uniform random coefficients
+    // The public matrix A, expanded from a fresh public seed
     nmod_poly_mat_init(keypair->pk->A, K_LWE, K_LWE, MOD_Q);
-    evmlr_utils_uniform_mat(keypair->pk->A);
+    evmlr_utils_random(keypair->pk->seed, EVMLR_MLPKE_SEED_LEN);
+    evmlr_mlpke_expand_A(keypair->pk->A, keypair->pk->seed);
 
     nmod_poly_mat_init(keypair->pk->t, K_LWE, 1, MOD_Q);
     nmod_poly_mat_zero(keypair->pk->t);

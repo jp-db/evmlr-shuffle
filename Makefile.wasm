@@ -88,10 +88,13 @@ COMMON_OBJS = $(PREFIX)_utils.o $(PREFIX)_crt.o test.o bench.o cpucycles.o rando
 PRG_OBJS    = fastrandombytes.o fastrandombytes_portable.o
 
 # The same object lists as the native Makefile, with the portable PRG.
+# What evmlr_mlpke.c expands a public key's matrix with.
+EXPAND_OBJS = $(PREFIX)_commit.o sha224-256.o $(PRG_OBJS)
 $(PREFIX)_commit_EXTRA     = $(PRG_OBJS)
-$(PREFIX)_hpke_EXTRA       = $(PREFIX)_otse.o $(PREFIX)_mlpke.o
-$(PREFIX)_ballot_EXTRA     = $(PREFIX)_hpke.o $(PREFIX)_mlpke.o $(PREFIX)_otse.o
-$(PREFIX)_user_proof_EXTRA = $(PREFIX)_ballot.o $(PREFIX)_hpke.o $(PREFIX)_mlpke.o $(PREFIX)_otse.o
+$(PREFIX)_mlpke_EXTRA      = $(EXPAND_OBJS)
+$(PREFIX)_hpke_EXTRA       = $(PREFIX)_otse.o $(PREFIX)_mlpke.o $(EXPAND_OBJS)
+$(PREFIX)_ballot_EXTRA     = $(PREFIX)_hpke.o $(PREFIX)_mlpke.o $(PREFIX)_otse.o $(EXPAND_OBJS)
+$(PREFIX)_user_proof_EXTRA = $(PREFIX)_ballot.o $(PREFIX)_hpke.o $(PREFIX)_mlpke.o $(PREFIX)_otse.o $(EXPAND_OBJS)
 $(PREFIX)_zk_EXTRA         = sha224-256.o $(PRG_OBJS)
 $(PREFIX)_zk_proof_EXTRA   = $(PREFIX)_zk.o sha224-256.o $(PRG_OBJS) gaussian.o
 $(PREFIX)_shuffle_EXTRA    = $(PREFIX)_hpke.o $(PREFIX)_commit.o $(PREFIX)_mlpke.o $(PREFIX)_otse.o sha224-256.o \
